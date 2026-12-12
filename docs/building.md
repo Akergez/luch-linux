@@ -72,7 +72,7 @@ you installed yourself.
 
 ```nix
 {
-  inputs.luch.url = "git+https://altlinux.space/fisuri/luch-linux";
+  inputs.luch.url = "github:Luch-stream/luch-linux";
 
   imports = [ inputs.luch.nixosModules.default ];
   services.luch = {
