@@ -462,6 +462,66 @@ mod tests {
             given: std::ffi::c_long,
             fail_after: std::ffi::c_long,
         ) -> *const std::ffi::c_char;
+        fn luch_kms_pace(
+            p: *mut Pace,
+            now: i64,
+            changed: std::ffi::c_int,
+            force: std::ffi::c_int,
+        ) -> std::ffi::c_int;
+        fn luch_kms_paced(p: *mut Pace, taken: i64, sent: i64);
+    }
+
+    /// kms.c's LuchPace.
+    #[repr(C)]
+    #[derive(Default)]
+    struct Pace {
+        keepalive_us: i64,
+        slot_us: i64,
+        due_us: i64,
+        last_out: i64,
+    }
+
+    /// Pictures in a second of the grab loop as luchd runs it for a sink (`--keepalive-ms`, `--max-fps`): a 1 ms
+    /// poll, a picture taking `busy_us` to convert and encode, the screen flipping every `flip_us` (0: still).
+    fn paced_fps(keepalive_ms: i64, max_fps: i64, busy_us: i64, flip_us: i64) -> usize {
+        let mut p = Pace {
+            keepalive_us: keepalive_ms * 1000,
+            slot_us: 1_000_000 / max_fps,
+            ..Default::default()
+        };
+        let (mut t, mut frames, mut last_flip) = (0i64, Vec::new(), -1i64);
+        // Two seconds; the second one counted.
+        while t < 2_000_000 {
+            let flip = if flip_us > 0 { t / flip_us } else { 0 };
+            let changed = flip != last_flip;
+            // SAFETY: a valid pointer to a #[repr(C)] copy of the C struct.
+            if unsafe { luch_kms_pace(&mut p, t, changed as _, 0) } != 0 {
+                last_flip = flip;
+                let taken = t;
+                t += busy_us;
+                unsafe { luch_kms_paced(&mut p, taken, t) };
+                frames.push(taken);
+            }
+            t += 1000;
+        }
+        frames.iter().filter(|&&f| f >= 1_000_000).count()
+    }
+
+    /// A still screen at 1080p, seen live: 4.6 ms a picture made it 48 a second (the repeat was timed from the end of
+    /// the encode, 16 + 4.6 + the poll's tick). The repeat is timed from the picture's capture: 60, as on a moving
+    /// screen; at 30 for a 30 fps mode; and never above `--max-fps` on a 144 Hz screen.
+    #[test]
+    fn a_still_screen_gets_the_full_rate_however_long_a_picture_takes() {
+        for busy in [300, 4_600, 9_000] {
+            let fps = paced_fps(16, 60, busy, 0);
+            assert!((59..=61).contains(&fps), "{busy} µs a picture: {fps} fps");
+        }
+        let fps = paced_fps(33, 30, 4_600, 0);
+        assert!((29..=31).contains(&fps), "a 30 fps mode: {fps}");
+        let fps = paced_fps(16, 60, 4_600, 6_944);
+        assert!((59..=61).contains(&fps), "a 144 Hz screen: {fps}");
+        let fps = paced_fps(16, 60, 4_600, 16_667);
+        assert!((59..=61).contains(&fps), "a 60 Hz screen: {fps}");
     }
 
     /// The layer counts luch-kms tries, as programs() does: six, then three, then one.

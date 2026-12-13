@@ -106,7 +106,7 @@ anything else.
 | Video | PID 0x1011, stream type 0x1B (H.264) or 0x24 (H.265). AVC video descriptor (profile, level) and the AVC timing and HRD descriptor (0x2A) that Annex D requires. One PES per access unit, an access unit delimiter first, PTS only |
 | LPCM | PID 0x1100, stream type 0x83, PES `private_stream_1` (0xBD) with 2 stuffing bytes, then WFD's 4-byte header `A0 06 00 11` and 10 ms of S16 big-endian stereo at 48 kHz (1920 bytes). PTS 900 apart, counted from the samples. PMT descriptor 0x83 |
 | RTP | payload type 33, 7 TS packets per datagram, one SSRC, sequence without gaps |
-| Rate | a constant rate, the mode's (60, or 30 or 50 as above): the capture repeats the last frame on a still screen, and a faster screen (120, 144 Hz) is paced down to it before encoding (`mirror::Pacer`, luch-kms `--max-fps`). Padded with null packets up to 4 Mb/s |
+| Rate | a constant rate, the mode's (60, or 30 or 50 as above): the capture repeats the last frame on a still screen, and a faster screen (120, 144 Hz) is paced down to it before encoding (`mirror::Pacer`, luch-kms `--max-fps`). luch-kms times the repeat from the previous picture's capture, not from the end of its encode, so a still screen gets the full rate too (it got 48 a second at 1080p, 4.6 ms a picture). Padded with null packets up to 4 Mb/s |
 | AAC (hook) | for a sink without LPCM: stream type 0x0F on PID 0x1100, one ADTS frame per PES on stream 0xC0. `send::Sender::aac` takes the frames; no AAC encoder is wired in yet |
 
 Clock: the PCR is the computer's monotonic clock. A picture's PTS is its capture time on that clock plus a lead of

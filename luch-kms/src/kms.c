@@ -95,6 +95,30 @@ const char *luch_kms_broke(int *dry, int got, long given, long fail_after) {
 }
 
 
+// When pictures go (times in µs): on a change, or `keepalive_us` after the last one on a still screen; and at most one
+// per `slot_us` (0: no cap) on a faster screen, a flip a quarter slot early for its slot still going, later slots not
+// piling up (as luchd's Pacer). luch-kms' tests drive it as the loop does.
+typedef struct { int64_t keepalive_us, slot_us, due_us, last_out; } LuchPace;
+
+// Whether a picture goes at `now`: `changed` (a flip, the cursor), `force` (a keyframe asked for).
+int luch_kms_pace(LuchPace *p, int64_t now, int changed, int force) {
+    if (!changed && now - p->last_out < p->keepalive_us && !force) return 0;
+    if (p->slot_us && !force && p->due_us && now + p->slot_us / 4 < p->due_us) return 0;
+    if (p->slot_us) {
+        int64_t next = (p->due_us ? p->due_us : now) + p->slot_us;
+        p->due_us = next > now ? next : now + p->slot_us;
+    }
+    return 1;
+}
+
+// The picture taken at `taken` was encoded and sent by `sent`. The repeat is timed from when it was taken: timed from
+// `sent`, a still screen got one picture per keepalive plus the convert and encode (48 a second at 1080p, not 60).
+void luch_kms_paced(LuchPace *p, int64_t taken, int64_t sent) {
+    (void)sent;
+    p->last_out = taken;
+}
+
+
 // Mesa's radeonsi HEVC encoder leaves slice_loop_filter_across_slices_enabled_flag out of the slice header, while the PPS
 // that ffmpeg writes says pps_loop_filter_across_slices_enabled_flag = 1, i.e. that the flag is there: every decoder
 // reads a broken header and shows garbage. When the first IDR slice shows the flag missing, the flag is cleared in each
@@ -1151,13 +1175,13 @@ int luch_kms_main(int argc, char **argv) {
     const char *fail_env = getenv("LUCH_ENCODER");
     long fail_after = fail_env && !strncmp(fail_env, "fail-after:", 11) ? atol(fail_env + 11) : 0;
     double s_grab = 0, s_conv = 0, s_enc = 0;
-    int64_t last_out = 0, stat_t = mono_us();
+    int64_t stat_t = mono_us();
     // The last frame again while the screen is still: at fps/2, or as asked (a Miracast sink wants every frame).
-    const int64_t keepalive_us = keepalive_ms > 0 ? keepalive_ms * 1000LL : 2000000 / FPS;
-    // At most max_fps pictures a second on a faster screen (a sink buffers frames, so more is only delay): a flip
-    // a quarter frame early for its slot still goes; later slots do not pile up (as luchd's Pacer).
-    const int64_t slot_us = max_fps > 0 ? 1000000 / max_fps : 0;
-    int64_t due_us = 0;
+    // At most max_fps pictures a second on a faster screen (a sink buffers frames, so more is only delay).
+    LuchPace pace = {
+        .keepalive_us = keepalive_ms > 0 ? keepalive_ms * 1000LL : 2000000 / FPS,
+        .slot_us = max_fps > 0 ? 1000000 / max_fps : 0,
+    };
     // How long the screen has shown buffers of which none imports. A driver that takes none of them would otherwise
     // leave the receiver with no picture and luchd with no reason.
     Unread unread = {0};
@@ -1193,12 +1217,7 @@ int luch_kms_main(int argc, char **argv) {
         Cursor cur = cursor_plane ? read_cursor(card, &cpp) : (Cursor){0};
         int changed = memcmp(&cur, &last_cur, sizeof cur) != 0 || memcmp(layers, last_layers, sizeof layers) != 0;
         if (!count) unread_step(&unread, t0, 0, 0); // the screen is off: nothing failed to import
-        if (!count || (!changed && t0 - last_out < keepalive_us && !force_idr)) continue;
-        if (slot_us && !force_idr && due_us && t0 + slot_us / 4 < due_us) continue;
-        if (slot_us) {
-            int64_t next = (due_us ? due_us : t0) + slot_us;
-            due_us = next > t0 ? next : t0 + slot_us;
-        }
+        if (!count || !luch_kms_pace(&pace, t0, changed, force_idr)) continue;
         memcpy(last_layers, layers, sizeof layers); last_cur = cur;
         // The picture is the screen; with one plane, its buffer.
         int sw = screen_w, sh = screen_h, shown = 0;
@@ -1316,7 +1335,7 @@ int luch_kms_main(int argc, char **argv) {
         const char *broke = luch_kms_broke(&dry, got, ++given, fail_after);
         if (broke) die_encoder("%s", broke);
         int64_t t3 = mono_us();
-        last_out = t3;
+        luch_kms_paced(&pace, t0, t3);
         frames++; s_grab += (t1 - t0) / 1e3; s_conv += (t2 - t1) / 1e3; s_enc += (t3 - t2) / 1e3;
         if (t3 - stat_t >= 1000000) {
             fprintf(stderr, "luch-kms: %d fps | grab %.2f ms, convert %.2f ms, encode %.2f ms, total %.2f ms (src %dx%d)\n",
