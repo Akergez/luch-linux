@@ -531,6 +531,9 @@ mod tests {
             let fps = paced_fps(16, 60, busy, 0);
             assert!((59..=61).contains(&fps), "{busy} µs a picture: {fps} fps");
         }
+        // Between the keepalive (16 ms) and the slot (16.7 ms): as fast as the loop goes, no cliff.
+        let fps = paced_fps(16, 60, 16_300, 0);
+        assert!((55..=61).contains(&fps), "16.3 ms a picture: {fps}");
         let fps = paced_fps(20, 50, 18_000, 0);
         assert!(
             (49..=51).contains(&fps),

@@ -119,7 +119,9 @@ int luch_kms_pace(LuchPace *p, int64_t now, int changed, int force) {
 // But a picture slower than the keepalive (the CPU at a big size) is followed by half a keepalive's rest, so the
 // repeats do not go back to back; a quicker one keeps the full rate.
 void luch_kms_paced(LuchPace *p, int64_t taken, int64_t sent) {
-    p->last_out = sent - taken >= p->keepalive_us ? sent - p->keepalive_us / 2 : taken;
+    // Slower than a slot (with a cap) or the keepalive (without): the rate cannot be kept anyway.
+    int64_t slow = p->slot_us ? p->slot_us : p->keepalive_us;
+    p->last_out = sent - taken >= slow ? sent - p->keepalive_us / 2 : taken;
 }
 
 
