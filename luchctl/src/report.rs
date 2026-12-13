@@ -67,6 +67,10 @@ pub fn options(a: &Args) -> Result<String, String> {
         files.push(p.to_string_lossy().into_owned());
     }
     let mut v = serde_json::json!({"files": files});
+    // Made to be sent at once: luchd keeps it out of Downloads and, when it cannot go now, sends it by itself later.
+    if a.send {
+        v["send"] = serde_json::json!(true);
+    }
     if let Some(r) = &a.join {
         v["report"] = serde_json::json!(r);
     }
@@ -106,9 +110,16 @@ pub fn lines(json: &str, keep: bool) -> String {
     out
 }
 
-/// SendReport's answer: the number to tell, and the files that did not go and why.
+/// SendReport's answer: the number to tell, and the files that did not go and why; or that luchd keeps it and sends
+/// it by itself once the server can be reached.
 pub fn sent(json: &str) -> String {
     let v: serde_json::Value = serde_json::from_str(json).unwrap_or_default();
+    if v["queued"] == true {
+        return format!(
+            "not sent yet ({}): luchd keeps it and sends it by itself as soon as the server can be reached\n",
+            v["why"].as_str().unwrap_or("?")
+        );
+    }
     let mut out = format!(
         "sent: report number {} (tell it to us if you write in the chat)\n",
         v["number"].as_str().unwrap_or("?")
@@ -243,6 +254,11 @@ mod tests {
                      "error":"the server refused it: file_too_large (HTTP 413)"},{"name":"r.zip","sent":true}]}"#),
             "sent: report number LUCH-7F3C0A1B (tell it to us if you write in the chat)\n  \
              a b.mp4 did not go (the server refused it: file_too_large (HTTP 413)): hand it over if we ask\n"
+        );
+        assert_eq!(
+            sent(r#"{"queued":true,"why":"cannot reach the developers' server","number":"LUCH-7F3C0A1B"}"#),
+            "not sent yet (cannot reach the developers' server): luchd keeps it and sends it by itself as soon as \
+             the server can be reached\n"
         );
     }
 }

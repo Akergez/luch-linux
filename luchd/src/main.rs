@@ -1591,16 +1591,17 @@ impl Luch {
             .map_err(|e| fdo::Error::Failed(format!("cannot write the report: {e}")))
     }
 
-    /// "Send to the developers": the report at `path` (one `Report` made since luchd started) to the DSN this build
+    /// "Report a problem"'s Send: the report at `path` (one `Report` made since luchd started) to the DSN this build
     /// carries (`LUCH_REPORT_DSN`), as an event, its files as PROTOCOL.md 6b says (small ones in it, the others to
     /// luch-files after it). Returns JSON: `number` (`LUCH-` and 8 hex digits, for the person to tell), `report`,
     /// `event_id`, `files` (each `name`, `title`, `bytes`, `way`, `sent`, `error`) and `not_sent` (the titles of
-    /// the files that did not go).
+    /// the files that did not go); for a report from the outbox that cannot go now, `queued` (true), `why`, `report`
+    /// and `number`: luchd sends it by itself later (report_send::send_or_keep).
     async fn send_report(&self, path: String) -> fdo::Result<String> {
         let dsn = report_send::dsn().ok_or_else(|| {
             fdo::Error::NotSupported("this build sends reports nowhere (LUCH_REPORT_DSN)".into())
         })?;
-        report_send::send(&self.http, &dsn, std::path::Path::new(&path))
+        report_send::send_or_keep(&self.http, &dsn, std::path::Path::new(&path))
             .await
             .map(|v| v.to_string())
             .map_err(fdo::Error::Failed)
@@ -10370,6 +10371,8 @@ async fn serve() -> Result<(), Box<dyn Error>> {
     }
     // Back to this computer's own Wi-Fi if luchd stopped while on a TV's network, and no Wi-Fi Direct group of ours
     // left from before.
+    // Problem reports that could not go yet go on trying (report_send::outbox).
+    report_send::resume(&reqwest::Client::new());
     tokio::spawn(direct::go_back_after_restart());
     tokio::spawn(p2p::cleanup_after_restart());
     start_scout(&conn, &st, &tvs);

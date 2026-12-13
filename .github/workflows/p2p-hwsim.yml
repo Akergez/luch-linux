@@ -21,6 +21,10 @@ on:
 permissions:
   contents: read
 
+# luchd here sends no report: a build given no DSN would fall back to Luch's own project (luch_proto::crash).
+env:
+  LUCH_REPORT_DSN: ""
+
 jobs:
   hwsim:
     runs-on: ubuntu-24.04

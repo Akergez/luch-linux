@@ -146,12 +146,9 @@ impl Model {
             }
             Event::Presented(id, answer) => return self.presented(&id, answer),
             Event::Quiet(quiet) => self.quiet = Some(quiet),
-            Event::Reported(answer) => self.reported(answer),
+            Event::Reported(answer) => return self.reported(answer),
             Event::ReportSent(answer) => {
-                self.report = Some(match answer {
-                    Ok((number, not_sent)) => Report::Sent(number, not_sent),
-                    Err(why) => Report::Failed(why),
-                });
+                self.report = Some(answer.unwrap_or_else(Report::Failed));
             }
             Event::OpenReport(report, name) => self.open_report(report, name),
             Event::Picked(_, Pick::Report, files) => self.attach(files),

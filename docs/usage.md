@@ -113,10 +113,12 @@ later `auto` plays the sound as it comes, about 20 ms behind.
 them to luchd, which keeps them in `~/.config/luch/reports` and shows a notification: click it to open a filled-in
 issue for the receiver's project. Nothing is sent anywhere unless you file it.
 
-**Sending a problem report.** After **Report a problem…** has made the file, **Send to the developers** (or
-`luchctl report --send`) sends it, with no account, to the developers' GlitchTip and shows its number (LUCH-…) to
-tell in a chat. Only when you press it; the button is there only in a build given an address: `LUCH_REPORT_DSN=<DSN>`
-when building luchd, or in its environment ([dbus.md](dbus.md), `SendReport`).
+**Sending a problem report.** **Report a problem…**, say what happened, then **Send** (or `luchctl report --send`):
+the report (this computer's and the receivers' logs, with the files you attached) goes at once, with no account, to
+the developers' GlitchTip, and you are thanked with its number (LUCH-…) to tell in a chat. Pressing Send is the
+consent; nothing goes by itself. With no connection luchd keeps it and sends it by itself later. A build that sends
+nothing (`LUCH_REPORT_DSN` empty in luchd's environment) says so and leaves the file in Downloads
+([dbus.md](dbus.md), `SendReport`).
 
 **Automatic crash reports.** In a build with that address, luchd, luchctl and luch-recv also send their crashes
 and the failures that end a session (the encoder did not start, a decoder failed) by themselves: what failed, where

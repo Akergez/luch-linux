@@ -635,7 +635,10 @@ the file), `notes` (who gave no log, and why), `can_send` (this build has a repo
 
 `Report` with `options` (JSON, both optional): `files`, absolute paths of files the person attached (a video, a
 screenshot: they are sent beside the zip, not put in it), and `report`, a TV's report id to join (PROTOCOL.md 6d, from
-`ReportStarted` or `TvReports`): the report then carries that id, so its number is the TV's. `Report(text, k)` is
+`ReportStarted` or `TvReports`): the report then carries that id, so its number is the TV's; and `send` (true: the
+report is made to be sent at once, the window's and the extension's Send: in a build that sends it is written to
+`$XDG_CACHE_HOME/luch/reports`, not Downloads, and goes from there; without a report address it goes to Downloads as
+usual, `can_send` false, the file the person's only way). `Report(text, k)` is
 `ReportWith(text, k, "")`. Any program on the session bus may call it, so a file is taken only as a person would
 pick one: an absolute path to a regular file, not a link and not empty, with no part of its path (as given and as it
 really is) starting with a dot, and nothing under `~/.ssh`, `~/.gnupg`, `~/.config` or `~/.local/share/keyrings`.
@@ -644,13 +647,15 @@ a report id that is not 32 lowercase hex digits or a file not taken.
 
 ### `SendReport(s path) → s`
 
-"Send to the developers", only when the person presses it after seeing the file: the report at `path` (one `Report`
+The person's Send: the report at `path` (one `Report`
 made since luchd started, and the files attached to it; no other file) goes to the developers' GlitchTip (Sentry-compatible), no account needed.
 The address is a DSN (`https://<key>@<host>/<project>`) built in with `LUCH_REPORT_DSN=... cargo build`, or the same
-variable in luchd's environment; without one this fails and `can_send` is false. One Sentry envelope is POSTed to
+variable in luchd's environment (empty: off); a build given none sends to Luch's own project
+(`luch_proto::crash::FALLBACK_DSN`) with `environment` `dev`, a release's is `production`. Without one this fails
+and `can_send` is false. One Sentry envelope is POSTed to
 `https://<host>/api/<project>/envelope/` (`X-Sentry-Auth: Sentry sentry_version=7, sentry_key=<key>,
 sentry_client=luch/<version>`): an `event` (level `info`, "Problem report: <first line of what happened>", release
-`luch-linux@<version>`, tags `app`, `os`, `receivers` (models), `codec`, `report` (the report id) and `uploads`,
+`luch-linux@<version>`, `environment`, tags `app`, `os`, `receivers` (models), `codec`, `report` (the report id) and `uploads`,
 contexts `os` and `device`, and in `extra` what happened, `about.txt` and each log of the file by its name, the last
 64 KB of each; these texts and the base64 of the files in the event together at most 700 KiB, so the event stays
 under GlitchTip's 1 MB: as redacted as the file). Each send is a new event id. The
@@ -666,7 +671,11 @@ report is sent once the event is in. Returns JSON: `number` (`LUCH-` and the rep
 person to tell in a chat), `report`, `event_id`, `files` (each `name`, `title`, `bytes`, `way`: `inline`, `upload`
 or `left_out`, `sent`, and `error` when it did not go) and `not_sent` (the titles of those). Errors say why
 (unreachable, refused key, too many reports now, the same report being sent already: one send of a report at a time).
-It answers only once the uploads are done, which can take long: call it with a long timeout.
+A report from the outbox (`ReportWith`'s `send`) that cannot go now (no connection, 429, 5xx) is not an error: it
+waits there with what is needed to send it (`<zip>.json`), and luchd tries again by itself (after 1, 2, 4… minutes,
+then hourly, also after it restarts) until it is in, refused, or a week old; the answer is then `queued` (true),
+`why`, `report` and `number`. A report in the outbox leaves it once it is in. It answers only once the uploads are
+done, which can take long: call it with a long timeout.
 
 ### `TvReports() → s`
 

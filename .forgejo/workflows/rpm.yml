@@ -43,6 +43,9 @@ jobs:
           sh /tmp/android/protocol/sync.sh /tmp/protocol-copy
           diff -r /tmp/protocol-copy luch-proto/protocol
       - name: Prepare package
+        # "Report a problem" and the crash reports' address (luch_proto::crash), into the package's build only.
+        env:
+          REPORT_DSN: ${{ secrets.REPORT_DSN }}
         run: ./build-aux/altlinux/prepare && git add -f luch.spec .gear/rules vendor .cargo && git add .
       - uses: actions/build-rpm-action@main
         with:

@@ -36,7 +36,7 @@ impl Model {
 
     /// A TV's report to join (PROTOCOL.md 6d): a new form for it, unless one is being written and not sent yet.
     pub(super) fn open_report(&mut self, report: String, name: String) {
-        if self.report_form && !matches!(self.report, Some(Report::Sent(..))) {
+        if self.report_form && !matches!(self.report, Some(Report::Sent(..) | Report::Queued)) {
             eprintln!("luch: {name} is reporting a problem ({report}), but a report is being written here");
             return;
         }
@@ -89,11 +89,16 @@ impl Model {
         vec![Command::SendReport(path)]
     }
 
-    pub(super) fn reported(&mut self, answer: Result<Written, String>) {
+    /// The report is made: sent at once (the person pressed Send), or, in a build that sends nothing, the file shown.
+    pub(super) fn reported(&mut self, answer: Result<Written, String>) -> Vec<Command> {
         self.report = Some(match answer {
             Ok(written) => Report::Written(written),
             Err(why) => Report::Failed(why),
         });
+        match &self.report {
+            Some(Report::Written(w)) if w.can_send => self.send_report(),
+            _ => Vec::new(),
+        }
     }
 
     /// The settings opened: the integrations asked again, the last one's note gone.

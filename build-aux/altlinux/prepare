@@ -3,6 +3,15 @@
 mkdir -p .gear .cargo
 cp build-aux/altlinux/rules .gear/rules
 cargo vendor --locked vendor > .cargo/config.toml
+# "Report a problem" and the crash reports' address, the CI's REPORT_DSN secret (luch.spec's %build reads it): only
+# in this local build commit, never pushed; written without tracing, so the log does not show it. Without it the build
+# falls back to Luch's own project as a dev build (luch_proto::crash::FALLBACK_DSN).
+{ set +x; } 2>/dev/null
+if [ -n "${REPORT_DSN:-}" ]; then
+    printf '%s' "$REPORT_DSN" > .cargo/luch-report-dsn
+    echo "prepare: the report address is set"
+fi
+set -x
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' luchd/Cargo.toml | head -1)
 # The commit's time: every architecture's package of one commit has the same release, and a rerun replaces its own.
 release="0.$(git log -1 --format=%ct)"

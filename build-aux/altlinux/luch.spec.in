@@ -88,6 +88,10 @@ Show and Stop. Turn it on in Mobile Settings, Quick Settings.
 %setup
 
 %build
+# The report address the CI gave (build-aux/altlinux/prepare), built in; not traced, so the log does not show it.
+{ set +x; } 2>/dev/null
+[ ! -s .cargo/luch-report-dsn ] || export LUCH_REPORT_DSN="$(cat .cargo/luch-report-dsn)"
+set -x
 # The linker needs the libraries after the objects of the static KMS helper.
 export RUSTFLAGS="-C link-arg=-lavformat -C link-arg=-lavcodec -C link-arg=-lswscale -C link-arg=-lswresample -C link-arg=-lavutil -C link-arg=-ldrm -C link-arg=-lEGL -C link-arg=-lGLESv2 -C link-arg=-lva"
 cargo build --release --offline --locked

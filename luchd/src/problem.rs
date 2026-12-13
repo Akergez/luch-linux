@@ -732,18 +732,20 @@ pub struct Snapshot {
     pub attached: Vec<crate::report_send::Checked>,
 }
 
-/// What a report is asked for besides its text (ReportWith's options): a TV's report id to join, files to attach.
+/// What a report is asked for besides its text (ReportWith's options): a TV's report id to join, files to attach,
+/// and whether it is made to be sent at once (`send`: written to the outbox, not Downloads, when this build sends).
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Asked {
     pub report: Option<String>,
     pub files: Vec<crate::report_send::Checked>,
+    pub send: bool,
 }
 
 /// Files attached to one report at most (luch-files takes 12; the rest would be left out anyway).
 const ATTACH_MAX: usize = 32;
 
 impl Asked {
-    /// ReportWith's options: {"report": "<32 hex>", "files": ["/absolute/path", ...]}, both optional; each file as
+    /// ReportWith's options: {"report": "<32 hex>", "files": ["/absolute/path", ...], "send": true}, all optional; each file as
     /// report_send::check_file takes it (a plain file, not empty, not a link, nothing hidden or secret).
     pub fn parse(options: &str) -> Result<Asked, String> {
         let v: Value = if options.trim().is_empty() {
@@ -765,7 +767,16 @@ impl Asked {
         if files.len() > ATTACH_MAX {
             return Err(format!("at most {ATTACH_MAX} files"));
         }
-        Ok(Asked { report, files })
+        let send = match &v["send"] {
+            Value::Null => false,
+            Value::Bool(b) => *b,
+            s => return Err(format!("send is true or false, not {s}")),
+        };
+        Ok(Asked {
+            report,
+            files,
+            send,
+        })
     }
 }
 
@@ -1308,7 +1319,17 @@ pub(crate) async fn report(
             .unwrap_or_else(crate::report_send::new_report_id),
         attached: asked.files,
     };
-    let dir = downloads()?;
+    // Made to be sent by a build that sends: kept out of sight until it is in (report_send::outbox). Otherwise (no
+    // DSN, or the file asked for) where the person finds it.
+    let outbox =
+        crate::report_send::outbox().filter(|_| asked.send && crate::report_send::dsn().is_some());
+    let dir = match outbox {
+        Some(o) => {
+            std::fs::create_dir_all(&o)?;
+            o
+        }
+        None => downloads()?,
+    };
     tokio::task::spawn_blocking(move || write(&snapshot, &dir))
         .await
         .map_err(io::Error::other)?
@@ -1807,6 +1828,7 @@ mod tests {
         std::os::unix::fs::symlink(&f, dir.join("link.mp4")).unwrap();
         assert_eq!(Asked::parse("").unwrap(), Asked::default());
         assert_eq!(Asked::parse("{}").unwrap(), Asked::default());
+        assert!(Asked::parse(r#"{"send": true}"#).unwrap().send);
         let a = Asked::parse(
             &json!({"report": "0123456789abcdef0123456789abcdef", "files": [f]}).to_string(),
         )
@@ -1832,6 +1854,7 @@ mod tests {
             json!({"files": [dir]}),
             json!({"files": [dir.join("none.mp4")]}),
             json!({"files": [1]}),
+            json!({"send": "yes"}),
         ] {
             assert!(Asked::parse(&bad.to_string()).is_err(), "{bad}");
         }

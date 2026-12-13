@@ -191,22 +191,23 @@ const T = LANG === 'ru' ? {
     reportWhat: 'Что случилось?',
     reportHint: 'Например: с HEVC картинка дёргается',
     reportHide: 'Скрыть адреса и имена',
-    reportMake: 'Собрать отчёт',
-    reportReady: 'Отчёт готов',
+    reportTitle: 'Сообщить о проблеме',
     reportBody: file => `${file} в папке «Загрузки». Ничего не отправлено: перетащите файл в чат или приложите к issue.`,
     reportShow: 'Показать файл',
     reportCopy: 'Скопировать описание',
     reportIssue: 'Открыть issue',
-    reportSend: 'Отправить разработчикам',
+    reportSend: 'Отправить',
     reportSending: 'Отправляю отчёт разработчикам…',
-    reportSent: n => `Отправлено. Номер отчёта ${n} — назовите его, если будете писать в чат.`,
-    reportSentNoFile: (n, names) => `Отправлено. Номер отчёта ${n} — назовите его, если будете писать в чат. Не ушли: ${names.join(', ')} — пришлите их, если попросим.`,
+    reportThanks: 'Спасибо за отзыв!',
+    reportThanksNumber: n => `Номер отчёта: ${n}`,
+    reportThanksLater: 'Он отправится сам, как только сервер станет доступен.',
+    reportFilesNotSent: names => `Не ушли: ${names.join(', ')}. Пришлите их, если попросим.`,
+    reportCannotSend: 'Эта сборка не умеет отправлять отчёты. Сохраните файл и пришлите его нам сами.',
     reportJoin: name => `ТВ «${name}» сообщает о проблеме: опишите её здесь`,
     reportAttach: 'Приложить файлы…',
     reportAttached: names => `Приложены: ${names.join(', ')}`,
     reportPick: 'Файлы к отчёту',
-    reportNotSent: e => `Не отправлено: ${reason(e)}. Файл остался в «Загрузках»: его можно показать, перетащить в чат или приложить к issue.`,
-    reportCopyNumber: 'Скопировать номер',
+    reportNotSent: e => `Не отправлено: ${reason(e)}.`,
     close: 'Закрыть',
 } : LANG === 'uk' ? {
     title: 'Luch',
@@ -297,22 +298,23 @@ const T = LANG === 'ru' ? {
     reportWhat: 'Що сталося?',
     reportHint: 'Наприклад: з HEVC картинка смикається',
     reportHide: 'Приховати адреси й назви',
-    reportMake: 'Зібрати звіт',
-    reportReady: 'Звіт готовий',
+    reportTitle: 'Повідомити про проблему',
     reportBody: file => `${file} у теці «Завантаження». Нічого не надіслано: перетягніть файл у чат або додайте до issue.`,
     reportShow: 'Показати файл',
     reportCopy: 'Скопіювати опис',
     reportIssue: 'Відкрити issue',
-    reportSend: 'Надіслати розробникам',
+    reportSend: 'Надіслати',
     reportSending: 'Надсилаю звіт розробникам…',
-    reportSent: n => `Надіслано. Номер звіту ${n} — назвіть його, якщо писатимете в чат.`,
-    reportSentNoFile: (n, names) => `Надіслано. Номер звіту ${n} — назвіть його, якщо писатимете в чат. Не надійшли: ${names.join(', ')} — надішліть їх, якщо попросимо.`,
+    reportThanks: 'Дякуємо за відгук!',
+    reportThanksNumber: n => `Номер звіту: ${n}`,
+    reportThanksLater: 'Він надішлеться сам, щойно сервер стане доступним.',
+    reportFilesNotSent: names => `Не надіслано: ${names.join(', ')}. Надішліть їх, якщо попросимо.`,
+    reportCannotSend: 'Ця збірка не вміє надсилати звіти. Збережіть файл і надішліть його нам самі.',
     reportJoin: name => `ТБ «${name}» повідомляє про проблему: опишіть її тут`,
     reportAttach: 'Додати файли…',
     reportAttached: names => `Додано: ${names.join(', ')}`,
     reportPick: 'Файли до звіту',
-    reportNotSent: e => `Не надіслано: ${reason(e)}. Файл залишився в «Завантаженнях»: його можна показати, перетягнути в чат або додати до issue.`,
-    reportCopyNumber: 'Скопіювати номер',
+    reportNotSent: e => `Не надіслано: ${reason(e)}.`,
     close: 'Закрити',
 } : {
     title: 'Luch',
@@ -404,22 +406,23 @@ const T = LANG === 'ru' ? {
     reportWhat: 'What happened?',
     reportHint: 'e.g. the picture stutters with HEVC',
     reportHide: 'Hide addresses and names',
-    reportMake: 'Make the report',
-    reportReady: 'The report is ready',
+    reportTitle: 'Report a problem',
     reportBody: file => `${file} is in Downloads. Nothing was sent: drag it into a chat or attach it to an issue.`,
     reportShow: 'Show the file',
     reportCopy: 'Copy description',
     reportIssue: 'Open an issue',
-    reportSend: 'Send to the developers',
+    reportSend: 'Send',
     reportSending: 'Sending the report to the developers…',
-    reportSent: n => `Sent. Report number ${n} — tell it to us if you write in the chat.`,
-    reportSentNoFile: (n, names) => `Sent. Report number ${n} — tell it to us if you write in the chat. These did not go: ${names.join(', ')} — send them if we ask.`,
+    reportThanks: 'Thanks for the feedback!',
+    reportThanksNumber: n => `Report number: ${n}`,
+    reportThanksLater: 'It will be sent by itself as soon as the server can be reached.',
+    reportFilesNotSent: names => `These did not go: ${names.join(', ')}. Send them if we ask.`,
+    reportCannotSend: "This build can't send reports. Save the file and send it to us yourself.",
     reportJoin: name => `The TV ${name} is reporting a problem: describe it here`,
     reportAttach: 'Attach files…',
     reportAttached: names => `Attached: ${names.join(', ')}`,
     reportPick: 'Files for the report',
-    reportNotSent: e => `Not sent: ${reason(e)}. The file is still in Downloads: show it, drag it into a chat or attach it to an issue.`,
-    reportCopyNumber: 'Copy the number',
+    reportNotSent: e => `Not sent: ${reason(e)}.`,
     close: 'Close',
 };
 
@@ -631,7 +634,8 @@ function reportForm(join, before) {
         dialog.setButtons([
             {label: T.cancel, action: () => done(null), key: Clutter.KEY_Escape},
             {label: T.reportAttach, action: () => done(now(true))},
-            {label: T.reportMake, action: () => done(now(false)), default: true},
+            // The one way: everything is collected and sent (Reporter), the person's press being the consent.
+            {label: T.reportSend, action: () => done(now(false)), default: true},
         ]);
         dialog.open();
         global.stage.set_key_focus(entry);
@@ -697,18 +701,14 @@ function pickFiles() {
 const SEND_TIMEOUT_MS = 3 * 3600 * 1000;
 
 /**
- * The report written: where it is, who gave no log, and what to do with it; the buttons leave the dialog open.
- * Returns {say(text, actions)}: a line under it and new buttons (sending, sent, not sent).
+ * After Send: `line` (sending, then the thanks; in a build that sends nothing, the file and its ways), with Close;
+ * the other buttons leave the dialog open. Returns {say(text, actions)}: the line and the buttons replaced.
  */
-function reportDone(r, actions) {
+function reportDone(line, actions) {
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
     const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; max-width: 480px;'});
-    box.add_child(new St.Label({text: T.reportReady, style: 'font-weight: bold; font-size: 1.2em;'}));
-    const file = GLib.path_get_basename(r.path ?? '');
-    const text = new St.Label({text: [T.reportBody(file), ...(r.notes ?? [])].join('\n')});
-    text.clutter_text.line_wrap = true;
-    box.add_child(text);
-    const status = new St.Label({text: '', visible: false, style: 'font-weight: bold;'});
+    box.add_child(new St.Label({text: T.reportTitle, style: 'font-weight: bold; font-size: 1.2em;'}));
+    const status = new St.Label({text: line});
     status.clutter_text.line_wrap = true;
     box.add_child(status);
     dialog.contentLayout.add_child(box);
@@ -719,9 +719,8 @@ function reportDone(r, actions) {
     buttons(actions);
     dialog.open();
     return {
-        say(line, list) {
-            status.text = line;
-            status.visible = true;
+        say(text, list) {
+            status.text = text;
             buttons(list);
         },
     };

@@ -69,7 +69,7 @@ drops the reports waiting. On Windows: **Send Crash Reports Automatically** in t
 
 ## Problem reports and their files
 
-A report the person sends (**Send to the developers**, `luchctl report --send`, docs/dbus.md `SendReport`) is not
+A report the person sends (**Report a problem…**, **Send**, `luchctl report --send`, docs/dbus.md `SendReport`) is not
 automatic and goes the same way: one GlitchTip event per send, with the report's id in the `report` tag (the number
 `LUCH-…` is its start; a computer joining a TV's report carries the TV's, PROTOCOL.md 6d). GlitchTip drops Sentry
 attachments, so the report's files (the zip, the files the person attached) go as PROTOCOL.md 6b says: small ones in
@@ -78,7 +78,8 @@ the event, the others to luch-files (`/luch-files/<event id>/<name>` on the DSN'
 
 ## Where reports go
 
-Only a build given a DSN sends anything, the same one as **Send to the developers**: `LUCH_REPORT_DSN=<DSN> cargo
-build`, or `LUCH_REPORT_DSN` in the program's environment at run time (empty: nothing is sent and nothing is
-written). Release builds of this repository take it from the `REPORT_DSN` secret of the CI; forks and distribution
-builds without it send nothing.
+The DSN is the same as **Report a problem**'s: `LUCH_REPORT_DSN=<DSN> cargo build`, or `LUCH_REPORT_DSN` in the
+program's environment at run time (empty: nothing is sent and nothing is written; tests and CI run so). Release
+builds of this repository take it from the `REPORT_DSN` secret of the CI (GitHub's, and ALS's for the RPMs) and
+send as environment `production`. A build given none (a local or development build, a fork) sends to Luch's own
+project (`luch_proto::crash::FALLBACK_DSN`) as environment `dev`, so that its events are told apart.

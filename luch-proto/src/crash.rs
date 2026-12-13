@@ -26,12 +26,28 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Map, Value};
 
-/// The DSN this build sends to; empty (the default) sends nothing. A packager sets it with
-/// `LUCH_REPORT_DSN=... cargo build`; the same variable at run time overrides it (empty: off).
-const BUILT_DSN: &str = match option_env!("LUCH_REPORT_DSN") {
-    Some(d) => d,
-    None => "",
-};
+/// Luch's own report project (luch-parity spec/report_send.json): where a build given no DSN sends, as environment
+/// `dev`, so that local and development builds report too and their events are told apart. A Sentry DSN is a
+/// write-only key that every build carries anyway.
+pub const FALLBACK_DSN: &str = "https://7aa3cb49763641b895d881468fe74084@glitch.toxblh.ru/1";
+
+/// The DSN and environment of a build given `given` (`LUCH_REPORT_DSN` when it was built): a release's CI passes
+/// its secret (`production`); none or an empty one (a fork's CI, a local build) falls back to Luch's own (`dev`).
+const fn built(given: Option<&'static str>) -> (&'static str, &'static str) {
+    match given {
+        Some(d) if !d.is_empty() => (d, "production"),
+        _ => (FALLBACK_DSN, "dev"),
+    }
+}
+
+/// The DSN this build sends to. `LUCH_REPORT_DSN` at run time overrides it (empty: off, as tests run).
+const BUILT: (&str, &str) = built(option_env!("LUCH_REPORT_DSN"));
+const BUILT_DSN: &str = BUILT.0;
+
+/// `production` for a build given its DSN when built, `dev` for one that fell back to Luch's own: every event says.
+pub fn environment() -> &'static str {
+    BUILT.1
+}
 /// In the config directory: `off` turns automatic reports off.
 pub const SWITCH: &str = "auto-reports";
 /// In the config directory: reports not sent yet, and when each kind was last sent (`sent/`).
@@ -952,6 +968,7 @@ pub fn event(r: &Value, event_id: &str) -> Value {
         "platform": "native",
         "logger": "luch.crash",
         "release": format!("{}@{}", s("prog"), s("version")),
+        "environment": environment(),
         "exception": {"values": [exception]},
         "fingerprint": [s("signature")],
         "tags": tags,
@@ -1694,6 +1711,48 @@ mod tests {
                 .auth("luchd/0.4.0"),
             "Sentry sentry_version=7, sentry_key=k, sentry_client=luchd/0.4.0"
         );
+    }
+
+    /// luch-parity's spec/report_send.json (copied as report_send_cases.json): a build given no DSN sends to the
+    /// project's own, as environment `dev`; one given a DSN when built is `production`.
+    #[test]
+    fn a_build_given_no_dsn_falls_back_to_the_projects_own_as_dev() {
+        let spec: Value = serde_json::from_str(include_str!("report_send_cases.json")).unwrap();
+        let d = &spec["dsn"];
+        assert_eq!(FALLBACK_DSN, d["fallback"]);
+        let parsed = Dsn::parse(FALLBACK_DSN).unwrap();
+        assert_eq!(parsed.key, d["key"]);
+        assert_eq!(
+            parsed.url,
+            format!(
+                "https://{}/api/{}/envelope/",
+                d["host"].as_str().unwrap(),
+                d["project"].as_str().unwrap()
+            )
+        );
+        assert_eq!(built(None), (FALLBACK_DSN, "dev"));
+        assert_eq!(
+            built(Some("")),
+            (FALLBACK_DSN, "dev"),
+            "CI without the secret"
+        );
+        assert_eq!(
+            built(Some("https://k@r.example.org/1")),
+            ("https://k@r.example.org/1", "production")
+        );
+        assert_eq!(d["environment"]["fallback"], "dev");
+        assert_eq!(d["environment"]["given_at_build"], "production");
+        assert!(Dsn::parse(BUILT_DSN).is_ok(), "this build's DSN parses");
+        assert!(["dev", "production"].contains(&environment()));
+    }
+
+    #[test]
+    fn a_crash_event_says_which_builds_it_came_from() {
+        let e = event(
+            &json!({"kind": "panic", "prog": "luchd", "version": "0.4.0"}),
+            "0",
+        );
+        assert_eq!(e["environment"], environment());
     }
 
     /// The same bytes as the Mac's ReportSenderTests (the senders frame envelopes alike).

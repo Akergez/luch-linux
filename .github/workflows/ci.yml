@@ -18,6 +18,9 @@ permissions:
 
 # The same FFmpeg everywhere it is built in: luchd and luch-kms link it statically (.github/actions/native-deps).
 env:
+  # No test or check sends a real report: a build given no DSN falls back to Luch's own project (luch_proto::crash),
+  # and an empty one at run time turns sending off. The build job's own LUCH_REPORT_DSN (the secret) wins there.
+  LUCH_REPORT_DSN: ""
   FFMPEG: "7.1.2"
   PKG_CONFIG_PATH: ${{ github.workspace }}/ffmpeg-static/lib/pkgconfig
   LIBAVCODEC_STATIC: "1"

@@ -228,8 +228,8 @@ pub enum Event {
     /// An integration changed (`IntegrationsChanged`): PackageKit's install is over, with its error if any.
     IntegrationChanged(String, String),
     Reported(Result<Written, String>),
-    /// With the report's number and the files that did not go.
-    ReportSent(Result<(String, Vec<String>), String>),
+    /// Sent (the report's number and the files that did not go) or queued (report::sent).
+    ReportSent(Result<crate::report::Report, String>),
     /// Open the report form joined to a TV's report (luchd's OpenReport): its id and the TV's name.
     OpenReport(String, String),
     /// Whether this computer receives; `None` where luch-recv is not installed.

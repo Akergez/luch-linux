@@ -1259,9 +1259,13 @@ async fn run(args: &[String]) -> Result<(), String> {
             let options = report::options(&a)?;
             eprintln!("collecting the logs (up to 10 s for each receiver)…");
             let out = p.report_with(&a.text, a.keep, &options).await.map_err(e)?;
-            print!("{}", report::lines(&out, a.keep));
+            let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
+            // A report sent at once is not the person's to hand over: only where it stays (no --send, or nowhere to
+            // send it) is the file told.
+            if !a.send || v["can_send"] != true {
+                print!("{}", report::lines(&out, a.keep));
+            }
             if a.send {
-                let v: serde_json::Value = serde_json::from_str(&out).unwrap_or_default();
                 if v["can_send"] != true {
                     return Err(
                         "not sent: this build sends reports nowhere (LUCH_REPORT_DSN)".into(),

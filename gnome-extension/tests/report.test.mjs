@@ -1,17 +1,21 @@
-// Report a problem: the form, luchd's Report with the person's choice, then the file, the description and the issue
-// at a press each, and Send to the developers when luchd can send; nothing happens by itself.
+// Report a problem: the form, then Send: luchd's ReportWith (made to be sent) and SendReport at once, the thanks with
+// the number once it is in, or that it goes by itself; only a luchd that sends nothing leaves the file and its ways.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 import Reporter from '../luch@toxblh.github.io/report.js';
 
 const T = {reportShow: 'Show the file', reportCopy: 'Copy description', reportIssue: 'Open an issue',
-    reportSend: 'Send', reportSending: 'Sending…', reportSent: n => `Sent ${n}`, reportSentNoFile: (n, names) => `Sent ${n}, not ${names.join(', ')}`,
-    reportNotSent: e => `Not sent: ${e.message}`, reportCopyNumber: 'Copy the number'};
-const REPORT = {path: '/home/someone/Downloads/Luch-report-2026-01-02-0304.zip', description: 'What happened: x',
-    issue: 'https://example.org/issues/new?title=x', notes: []};
+    reportSend: 'Send', reportSending: 'Sending…', reportThanks: 'Thanks!', reportThanksNumber: n => `Number ${n}`,
+    reportThanksLater: 'Later by itself.', reportFilesNotSent: names => `Not ${names.join(', ')}`,
+    reportCannotSend: 'Cannot send.', reportBody: file => `${file} in Downloads`,
+    reportNotSent: e => `Not sent: ${e.message}`};
+const REPORT = {path: '/home/someone/.cache/luch/reports/Luch-report-2026-01-02-0304.zip', description: 'What happened: x',
+    issue: 'https://example.org/issues/new?title=x', notes: [], can_send: true};
+const KEPT = {...REPORT, path: '/home/someone/Downloads/Luch-report-2026-01-02-0304.zip', can_send: false};
+const IN = Promise.resolve([JSON.stringify({number: 'LUCH-7F3C0A1B', event_id: '7f3c0a1b', files: [], not_sent: []})]);
 
-function fixture(answer, reply = Promise.resolve([JSON.stringify(REPORT)]), sendReply = null, picked = []) {
+function fixture(answer, reply = Promise.resolve([JSON.stringify(REPORT)]), sendReply = IN, picked = []) {
     const calls = [], shown = [], busy = [], failures = [], desk = [], sent = [], said = [], forms = [];
     const answers = Array.isArray(answer) ? [...answer] : [answer];
     const proxy = {
@@ -22,8 +26,8 @@ function fixture(answer, reply = Promise.resolve([JSON.stringify(REPORT)]), send
         form: (join, before) => { forms.push([join, before]); return Promise.resolve(answers.shift() ?? null); },
         pick: () => Promise.resolve(picked.length ? picked.shift() : []),
         busy: on => busy.push(on),
-        done: (r, actions) => {
-            shown.push({r, actions});
+        done: (text, actions) => {
+            shown.push({text, labels: actions.map(a => a[0]), actions});
             return {say: (text, list) => said.push({text, labels: list.map(a => a[0]), list})};
         },
         failed: e => failures.push(String(e)),
@@ -32,66 +36,62 @@ function fixture(answer, reply = Promise.resolve([JSON.stringify(REPORT)]), send
     return {reporter: new Reporter(proxy, ui, os, T), calls, shown, busy, failures, desk, sent, said, forms};
 }
 
-const SENDABLE = Promise.resolve([JSON.stringify({...REPORT, can_send: true})]);
-const pressSend = async f => {
-    await f.reporter.run();
-    const send = f.shown[0].actions.find(a => a[0] === 'Send');
-    await send[1]();
-};
-
-test('the person’s text and choice go to luchd, the three actions only on a press', async () => {
+test('Send makes the report to be sent and sends it at once, then thanks with its number and only Close', async () => {
     const f = fixture({text: '  HEVC stutters \n', hide: true});
     await f.reporter.run();
-    assert.deepEqual(f.calls, [['HEVC stutters', false, {files: []}]], 'hidden names: keep_names false');
+    assert.deepEqual(f.calls, [['HEVC stutters', false, {files: [], send: true}]], 'hidden names: keep_names false');
+    assert.deepEqual(f.sent, [REPORT.path]);
+    assert.deepEqual(f.shown.map(s => [s.text, s.labels]), [['Sending…', []]], 'no file, no number before it is in');
+    assert.deepEqual(f.said.map(s => [s.text, s.labels]), [['Sending…', []], ['Thanks!\nNumber LUCH-7F3C0A1B', []]]);
+    assert.deepEqual(f.desk, []);
     assert.deepEqual(f.busy, [true, false]);
-    assert.equal(f.shown.length, 1);
-    assert.deepEqual(f.shown[0].actions.map(a => a[0]), ['Show the file', 'Copy description', 'Open an issue']);
-    assert.deepEqual(f.desk, [], 'nothing is opened or copied by itself');
+});
+
+test('a report luchd keeps for later thanks without a number', async () => {
+    const f = fixture({text: 'x', hide: true}, undefined,
+        Promise.resolve([JSON.stringify({queued: true, why: 'cannot reach', number: 'LUCH-7F3C0A1B'})]));
+    await f.reporter.run();
+    assert.deepEqual(f.said.at(-1), {text: 'Thanks!\nLater by itself.', labels: [], list: []});
+});
+
+test('files the server did not take are told with the number', async () => {
+    const f = fixture({text: 'x', hide: true}, undefined,
+        Promise.resolve([JSON.stringify({number: 'LUCH-7F3C0A1B', not_sent: ['phone.mp4', 'b.png']})]));
+    await f.reporter.run();
+    assert.equal(f.said.at(-1).text, 'Thanks!\nNumber LUCH-7F3C0A1B\nNot phone.mp4, b.png');
+});
+
+test('a luchd that sends nothing says so, and the file in Downloads is the only way, at a press each', async () => {
+    const f = fixture({text: 'x', hide: true}, Promise.resolve([JSON.stringify(KEPT)]));
+    await f.reporter.run();
+    assert.deepEqual(f.sent, []);
+    assert.deepEqual(f.shown.map(s => [s.text, s.labels]),
+        [['Cannot send.\nLuch-report-2026-01-02-0304.zip in Downloads', ['Show the file', 'Copy description', 'Open an issue']]]);
     for (const [, press] of f.shown[0].actions)
         press();
-    assert.deepEqual(f.desk, [['show', REPORT.path], ['copy', REPORT.description], ['open', REPORT.issue]]);
+    assert.deepEqual(f.desk, [['show', KEPT.path], ['copy', KEPT.description], ['open', KEPT.issue]]);
 });
 
 test('names kept when the box is cleared; a cancelled form asks luchd nothing', async () => {
     const kept = fixture({text: 'x', hide: false});
     await kept.reporter.run();
-    assert.deepEqual(kept.calls, [['x', true, {files: []}]]);
+    assert.deepEqual(kept.calls, [['x', true, {files: [], send: true}]]);
     const cancelled = fixture(null);
     await cancelled.reporter.run();
     assert.deepEqual(cancelled.calls, []);
     assert.equal(cancelled.shown.length, 0);
 });
 
-test('Send only when luchd can send; it shows Sending…, then the number with Copy', async () => {
-    const f = fixture({text: 'x', hide: true}, SENDABLE,
-        Promise.resolve([JSON.stringify({number: 'LUCH-7F3C0A1B', event_id: '7f3c0a1b', files: [], not_sent: []})]));
-    await f.reporter.run();
-    assert.deepEqual(f.shown[0].actions.map(a => a[0]), ['Show the file', 'Copy description', 'Open an issue', 'Send']);
-    assert.deepEqual(f.sent, [], 'nothing is sent before the press');
-    await f.shown[0].actions[3][1]();
-    assert.deepEqual(f.sent, [REPORT.path]);
-    assert.deepEqual(f.said.map(s => [s.text, s.labels]), [['Sending…', []], ['Sent LUCH-7F3C0A1B', ['Copy the number']]]);
-    f.said[1].list[0][1]();
-    assert.deepEqual(f.desk, [['copy', 'LUCH-7F3C0A1B']]);
-});
-
-test('files the server did not take are told with the number', async () => {
-    const f = fixture({text: 'x', hide: true}, SENDABLE,
-        Promise.resolve([JSON.stringify({number: 'LUCH-7F3C0A1B', not_sent: ['phone.mp4', 'b.png']})]));
-    await pressSend(f);
-    assert.equal(f.said[1].text, 'Sent LUCH-7F3C0A1B, not phone.mp4, b.png');
-});
-
 test('files are picked with the form closed, then it comes back as it was with them', async () => {
     const f = fixture([{text: 'x', hide: true, files: [], pick: true}, {text: 'x', hide: true, files: ['/a.mp4'], pick: true},
-        {text: 'x y', hide: false, files: ['/a.mp4', '/b.png']}], undefined, null, [['/a.mp4'], ['/a.mp4', '/b.png']]);
+        {text: 'x y', hide: false, files: ['/a.mp4', '/b.png']}], undefined, IN, [['/a.mp4'], ['/a.mp4', '/b.png']]);
     await f.reporter.run();
     assert.deepEqual(f.forms.map(([, before]) => before?.files), [undefined, ['/a.mp4'], ['/a.mp4', '/b.png']]);
-    assert.deepEqual(f.calls, [['x y', true, {files: ['/a.mp4', '/b.png']}]]);
+    assert.deepEqual(f.calls, [['x y', true, {files: ['/a.mp4', '/b.png'], send: true}]]);
 });
 
 test('a file chooser ended by the extension going ends the report', async () => {
-    const f = fixture([{text: 'x', hide: true, files: [], pick: true}], undefined, null, [null]);
+    const f = fixture([{text: 'x', hide: true, files: [], pick: true}], undefined, IN, [null]);
     await f.reporter.run();
     assert.equal(f.forms.length, 1);
     assert.deepEqual(f.calls, []);
@@ -102,20 +102,17 @@ test('joining a TV’s report carries its id, and the form says which TV', async
     const f = fixture({text: 'no picture', hide: true, files: ['/v.mp4']});
     await f.reporter.run(join);
     assert.deepEqual(f.forms[0], [join, null]);
-    assert.deepEqual(f.calls, [['no picture', false, {files: ['/v.mp4'], report: join.report}]]);
+    assert.deepEqual(f.calls, [['no picture', false, {files: ['/v.mp4'], send: true, report: join.report}]]);
 });
 
-test('a failed send says why and keeps the file’s ways, Send again among them', async () => {
-    const f = fixture({text: 'x', hide: true}, SENDABLE, Promise.reject(new Error('cannot reach the developers’ server')));
-    await pressSend(f);
-    assert.deepEqual(f.said.map(s => [s.text, s.labels]), [['Sending…', []],
-        ['Not sent: cannot reach the developers’ server', ['Show the file', 'Copy description', 'Open an issue', 'Send']]]);
+test('a send that cannot go at all says why, with Send again', async () => {
+    const f = fixture({text: 'x', hide: true}, undefined, Promise.reject(new Error('the server refused it')));
+    await f.reporter.run();
+    assert.deepEqual(f.said.map(s => [s.text, s.labels]), [['Sending…', []], ['Not sent: the server refused it', ['Send']]]);
     assert.equal(f.reporter.sending, false);
-    f.said[1].list[0][1]();
-    assert.deepEqual(f.desk, [['show', REPORT.path]]);
 });
 
-test('a refusal is told, and the next press starts again', async () => {
+test('a refusal to make it is told, and the next press starts again', async () => {
     const f = fixture({text: '', hide: true}, Promise.reject(new Error('cannot write the report: disk full')));
     await f.reporter.run();
     assert.deepEqual(f.failures, ['Error: cannot write the report: disk full']);
@@ -149,6 +146,21 @@ test('an OpenReport while a report is being made is logged, not run', async () =
     await first;
     assert.equal(f.calls.length, 1);
     assert.match(logged[0], /TV.*0123456789abcdef0123456789abcdef/);
+});
+
+/** luch-parity spec/report_send.json (copied as report_send_cases.json): the menu's words in each language it has. */
+test('the report’s words are the spec’s in every language', () => {
+    const spec = JSON.parse(readFileSync(new URL('./report_send_cases.json', import.meta.url), 'utf8')).strings;
+    const ext = readFileSync(new URL('../luch@toxblh.github.io/extension.js', import.meta.url), 'utf8');
+    for (const lang of ['ru', 'uk', 'en']) {
+        for (const [key, id] of [['reportSend', 'send'], ['reportThanks', 'thanks'], ['reportThanksLater', 'thanks_later'],
+            ['reportCannotSend', 'cannot_send'], ['close', 'close']]) {
+            const want = spec[id][lang];
+            assert.ok(ext.includes(`${key}: '${want}',`) || ext.includes(`${key}: "${want}",`), `${lang} ${key}: ${want}`);
+        }
+        const number = spec.thanks_number[lang].replace('{number}', '${n}');
+        assert.ok(ext.includes(`reportThanksNumber: n => \`${number}\`,`), `${lang} reportThanksNumber`);
+    }
 });
 
 test('SendReport is called with a long timeout: uploads take longer than D-Bus’s default 25 s', () => {

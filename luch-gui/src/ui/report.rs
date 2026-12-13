@@ -42,7 +42,9 @@ impl Draw<'_> {
                     ui.label(d.texts.t("report-writing"));
                     ui.spinner();
                 }
-                Some(Report::Written(written)) => {
+                // Only in a build that sends nothing (with one that sends, Send goes on at once).
+                Some(Report::Written(written)) if !written.can_send => {
+                    ui.label(d.texts.t("report-cannot-send"));
                     ui.label(d.texts.tf("report-written", &[("path", &written.path)]));
                     if widgets::wide(ui, &d.texts.t("report-folder")).clicked() {
                         let folder = std::path::Path::new(&written.path).parent();
@@ -50,23 +52,22 @@ impl Draw<'_> {
                             d.out.push(Command::Open(folder.into()));
                         }
                     }
-                    if written.can_send {
-                        ui.label(RichText::new(d.texts.t("report-send-hint")).small());
-                        if widgets::primary(ui, &d.p, &d.texts.t("report-send")).clicked() {
-                            d.out.extend(d.model.send_report());
-                        }
-                    }
                 }
-                Some(Report::Sending(_)) => {
+                Some(Report::Written(_) | Report::Sending(_)) => {
                     ui.label(d.texts.t("report-sending"));
                     ui.spinner();
                 }
                 Some(Report::Sent(number, not_sent)) => {
-                    ui.label(d.texts.tf("report-sent", &[("number", &number)]));
+                    d.thanks(ui);
+                    ui.label(d.texts.tf("report-thanks-number", &[("number", &number)]));
                     if !not_sent.is_empty() {
                         let files = not_sent.join(", ");
                         ui.label(d.texts.tf("report-not-sent", &[("files", &files)]));
                     }
+                }
+                Some(Report::Queued) => {
+                    d.thanks(ui);
+                    ui.label(d.texts.t("report-thanks-later"));
                 }
                 Some(Report::Failed(why)) => {
                     let why = d.texts.tf("failed-details", &[("reason", &why)]);
@@ -79,6 +80,14 @@ impl Draw<'_> {
             self.view.report = None;
             self.model.report_closed();
         }
+    }
+
+    fn thanks(&self, ui: &mut Ui) {
+        ui.label(
+            RichText::new(self.texts.t("report-thanks"))
+                .family(bold())
+                .size(15.0),
+        );
     }
 
     fn describe(&mut self, ui: &mut Ui, title: egui::Id) {
@@ -106,7 +115,8 @@ impl Draw<'_> {
             self.out
                 .push(Command::PickFiles(String::new(), Pick::Report, title));
         }
-        if widgets::primary(ui, &self.p, &self.texts.t("report-write")).clicked() {
+        // The one way: everything is collected and sent (a build that sends nothing leaves the file instead).
+        if widgets::primary(ui, &self.p, &self.texts.t("report-send")).clicked() {
             let what = self.view.report.clone().unwrap_or_default();
             self.out.extend(self.model.write_report(&what));
         }

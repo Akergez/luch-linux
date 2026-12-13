@@ -992,29 +992,110 @@ fn receiving_on_this_computer_is_switched() {
     );
 }
 
+/// luch-parity spec/report_send.json (copied as report_send_cases.json): the words of the form's Send and of the
+/// thank-you, in every language the window has.
 #[test]
-fn a_report_is_written_and_sent_only_when_asked() {
+fn the_reports_words_are_the_specs() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("report_send_cases.json")).unwrap();
+    let s = &spec["strings"];
+    for (code, _) in luch_gui::i18n::LANGUAGES {
+        let t = luch_gui::i18n::Texts::new(code);
+        let want = |k: &str| s[k][*code].as_str().unwrap().to_string();
+        assert_eq!(t.t("report-send"), want("send"), "{code}");
+        assert_eq!(t.t("report-thanks"), want("thanks"), "{code}");
+        assert_eq!(
+            t.tf("report-thanks-number", &[("number", "LUCH-1A2B3C4D")]),
+            want("thanks_number").replace("{number}", "LUCH-1A2B3C4D"),
+            "{code}"
+        );
+        assert_eq!(t.t("report-thanks-later"), want("thanks_later"), "{code}");
+        assert_eq!(t.t("report-cannot-send"), want("cannot_send"), "{code}");
+        assert_eq!(t.t("close"), want("close"), "{code}");
+    }
+}
+
+#[test]
+fn send_makes_the_report_and_sends_it_at_once_then_thanks_with_its_number() {
     let mut h = window(model(), "en");
     press(&mut h, "Settings");
     h.set_size(eframe::egui::vec2(460.0, 1400.0));
     h.run_steps(2);
     press(&mut h, "Report a Problem…");
-    press(&mut h, "Make the File");
+    assert!(
+        h.query_by_label("Make the File").is_none(),
+        "no file in the way"
+    );
+    assert!(
+        h.query_by_label_contains("LUCH-").is_none(),
+        "no number before it is sent"
+    );
+    press(&mut h, "Send");
+    assert_eq!(
+        h.state().sent[2..],
+        [Command::Report(
+            String::new(),
+            r#"{"files":[],"send":true}"#.into()
+        )]
+    );
     let written = Written {
-        path: "/home/a/Downloads/r.zip".into(),
+        path: "/home/a/.cache/luch/reports/r.zip".into(),
         can_send: true,
     };
     let t = Instant::now();
-    h.state_mut().model.apply(Event::Reported(Ok(written)), t);
-    h.run_steps(3);
-    press(&mut h, "Send to the Developers");
+    let next = h.state_mut().model.apply(Event::Reported(Ok(written)), t);
     assert_eq!(
-        h.state().sent[2..],
-        [
-            Command::Report(String::new(), r#"{"files":[]}"#.into()),
-            Command::SendReport("/home/a/Downloads/r.zip".into())
-        ]
+        next,
+        [Command::SendReport(
+            "/home/a/.cache/luch/reports/r.zip".into()
+        )]
     );
+    h.run_steps(2);
+    h.get_by_label("Sending…");
+    h.state_mut().model.apply(
+        Event::ReportSent(Ok(luch_gui::report::Report::Sent(
+            "LUCH-1A2B3C4D".into(),
+            Vec::new(),
+        ))),
+        t,
+    );
+    h.run_steps(2);
+    h.get_by_label("Thanks for the feedback!");
+    h.get_by_label("Report number: LUCH-1A2B3C4D");
+    press(&mut h, "Close");
+    assert!(h.query_by_label("Thanks for the feedback!").is_none());
+}
+
+#[test]
+fn a_report_that_waits_thanks_without_a_number_and_a_build_that_sends_nothing_says_so() {
+    let mut h = window(model(), "en");
+    press(&mut h, "Settings");
+    h.set_size(eframe::egui::vec2(460.0, 1400.0));
+    h.run_steps(2);
+    press(&mut h, "Report a Problem…");
+    press(&mut h, "Send");
+    let t = Instant::now();
+    h.state_mut()
+        .model
+        .apply(Event::ReportSent(Ok(luch_gui::report::Report::Queued)), t);
+    h.run_steps(2);
+    h.get_by_label("Thanks for the feedback!");
+    h.get_by_label("It will be sent by itself as soon as the server can be reached.");
+    assert!(h.query_by_label_contains("LUCH-").is_none());
+    press(&mut h, "Close");
+
+    press(&mut h, "Report a Problem…");
+    press(&mut h, "Send");
+    let written = Written {
+        path: "/home/a/Downloads/r.zip".into(),
+        can_send: false,
+    };
+    let next = h.state_mut().model.apply(Event::Reported(Ok(written)), t);
+    assert!(next.is_empty(), "nothing to send to");
+    h.run_steps(2);
+    h.get_by_label("This build can't send reports. Save the file and send it to us yourself.");
+    h.get_by_label("The file is in /home/a/Downloads/r.zip.");
+    h.get_by_label("Open the Folder");
 }
 
 #[test]
@@ -1043,12 +1124,12 @@ fn a_tvs_report_opens_the_form_joined_to_it_with_the_files_picked() {
     );
     h.run_steps(2);
     h.get_by_label("Attached: v.mp4");
-    press(&mut h, "Make the File");
+    press(&mut h, "Send");
     assert_eq!(
         h.state().sent.last(),
         Some(&Command::Report(
             String::new(),
-            format!(r#"{{"files":["/home/a/v.mp4"],"report":"{id}"}}"#)
+            format!(r#"{{"files":["/home/a/v.mp4"],"report":"{id}","send":true}}"#)
         ))
     );
 }
