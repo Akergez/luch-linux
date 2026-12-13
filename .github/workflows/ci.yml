@@ -413,7 +413,7 @@ jobs:
             echo "ALT packages from earlier runs: $(ls alt-rpms | grep -c '\.rpm$')"
           fi
           # shellcheck disable=SC2086
-          docker run --rm -v "$PWD/dist:/dist:ro" -v "$PWD/contrib/tests:/t:ro" $cache "${{ matrix.image }}" sh /t/install-test.sh
+          docker run --rm -e LUCH_REPORT_DSN= -v "$PWD/dist:/dist:ro" -v "$PWD/contrib/tests:/t:ro" $cache "${{ matrix.image }}" sh /t/install-test.sh
           # Readable by the cache's tar; the oldest packages beyond 1 GB go.
           if [ -n "$cache" ]; then
             sudo chmod -R a+rX alt-rpms

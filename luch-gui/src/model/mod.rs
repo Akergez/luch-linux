@@ -73,6 +73,8 @@ pub struct Model {
     report_open: bool,
     /// The report form is open.
     report_form: bool,
+    /// Each form opened is a new generation: what comes for an earlier one does not land on it.
+    report_gen: u64,
     pub receiving: Option<bool>,
     /// Luch in the desktops and the tray icon; `None` from an older luchd.
     pub desktop: Option<crate::desktop::Desktop>,
@@ -146,9 +148,11 @@ impl Model {
             }
             Event::Presented(id, answer) => return self.presented(&id, answer),
             Event::Quiet(quiet) => self.quiet = Some(quiet),
-            Event::Reported(answer) => return self.reported(answer),
-            Event::ReportSent(answer) => {
-                self.report = Some(answer.unwrap_or_else(Report::Failed));
+            Event::Reported(form, answer) => return self.reported(form, answer),
+            Event::ReportSent(form, answer) => {
+                if form == self.report_gen {
+                    self.report = Some(answer.unwrap_or_else(Report::Failed));
+                }
             }
             Event::OpenReport(report, name) => self.open_report(report, name),
             Event::Picked(_, Pick::Report, files) => self.attach(files),

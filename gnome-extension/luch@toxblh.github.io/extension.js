@@ -700,12 +700,32 @@ function pickFiles() {
 /** SendReport waits for the uploads (PROTOCOL.md 6b), far past D-Bus's default of 25 s. */
 const SEND_TIMEOUT_MS = 3 * 3600 * 1000;
 
+/** The report's dialog open now, so that disable() closes it. */
+let reportDialog = null;
+
+/** Closes the report's dialog, if one is open; `gone`: the extension goes, and tells nothing of it after. */
+function closeReport(gone = false) {
+    if (reportDialog)
+        reportDialog.luchGone = gone;
+    reportDialog?.close();
+    reportDialog = null;
+}
+
 /**
  * After Send: `line` (sending, then the thanks; in a build that sends nothing, the file and its ways), with Close;
- * the other buttons leave the dialog open. Returns {say(text, actions)}: the line and the buttons replaced.
+ * the other buttons leave the dialog open. Returns {say(text, actions)}: the line and the buttons replaced; once the
+ * person closed it (or the extension went), what comes is a notification instead, so that the outcome is not lost.
  */
 function reportDone(line, actions) {
+    closeReport();
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
+    let closed = false;
+    reportDialog = dialog;
+    dialog.connect('closed', () => {
+        closed = true;
+        if (reportDialog === dialog)
+            reportDialog = null;
+    });
     const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; max-width: 480px;'});
     box.add_child(new St.Label({text: T.reportTitle, style: 'font-weight: bold; font-size: 1.2em;'}));
     const status = new St.Label({text: line});
@@ -720,6 +740,11 @@ function reportDone(line, actions) {
     dialog.open();
     return {
         say(text, list) {
+            if (closed) {
+                if (!dialog.luchGone)
+                    Main.notify(T.reportTitle, text);
+                return;
+            }
             status.text = text;
             buttons(list);
         },
@@ -1847,6 +1872,7 @@ class LuchToggle extends QuickMenuToggle {
         if (this._openReportId)
             this._proxy.disconnectSignal(this._openReportId);
         stopPicking();
+        closeReport(true);
         if (this._propId)
             this._proxy.disconnect(this._propId);
         if (this._ownerId)

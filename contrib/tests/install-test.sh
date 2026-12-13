@@ -80,7 +80,8 @@ say "the one line, as $U ($ID)"
 # Twenty minutes for what takes one or two: the system packages come from the distribution's mirror. Into a file, not
 # a pipe: timeout ends su, while install.sh's package manager may live on and would hold a pipe open.
 code=0
-timeout 1200 su - "$U" -c "curl -fsSL http://127.0.0.1:8000/install.sh | LUCH_TAG=$tag LUCH_RELEASE=http://127.0.0.1:8000/$tag sh -s -- --yes" </dev/null >/tmp/install.log 2>&1 || code=$?
+# No program of this test sends a report (LUCH_REPORT_DSN empty: off; su - starts with a clean environment).
+timeout 1200 su - "$U" -c "export LUCH_REPORT_DSN=; curl -fsSL http://127.0.0.1:8000/install.sh | LUCH_TAG=$tag LUCH_RELEASE=http://127.0.0.1:8000/$tag sh -s -- --yes" </dev/null >/tmp/install.log 2>&1 || code=$?
 cat /tmp/install.log
 if [ "$code" = 124 ]; then
     # The package manager's log, in the user's TMPDIR (ALT's is /tmp/.private/<user>).
@@ -135,7 +136,7 @@ xvfb=$!
 sleep 2
 # Without luchd it shows how to start it; still running after ten seconds, it opened.
 code=0
-su - "$U" -c "DISPLAY=:99 timeout 10 dbus-run-session -- .local/bin/luch-gui" >/tmp/gui.log 2>&1 || code=$?
+su - "$U" -c "export LUCH_REPORT_DSN=; DISPLAY=:99 timeout 10 dbus-run-session -- .local/bin/luch-gui" >/tmp/gui.log 2>&1 || code=$?
 kill $xvfb
 [ "$code" = 124 ] || { echo "the window ended by itself ($code)"; cat /tmp/gui.log /tmp/xvfb.log; exit 1; }
 echo "the window stayed open"
@@ -159,6 +160,7 @@ cat >"$WEB/latest.json" <<EOF
 EOF
 cat >/tmp/session.sh <<'EOF'
 set -u
+export LUCH_REPORT_DSN=
 B=$HOME/.local/bin
 # A Dolphin that is only there, for luchd to offer its menu.
 mkdir -p "$HOME/fake" && printf '#!/bin/sh\nexit 0\n' >"$HOME/fake/dolphin" && chmod 755 "$HOME/fake/dolphin"

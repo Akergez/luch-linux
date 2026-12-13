@@ -27,4 +27,5 @@ chroot /r sh -c 'ldd /home/deck/.local/bin/* | grep "not found" || echo "every l
 chroot /r sh -c '/usr/bin/getcap /home/deck/.local/bin/luch-kms; grep -E "^disable-(user-service-)?publishing" /etc/avahi/avahi-daemon.conf'
 echo "=== luchd on a session bus"
 mkdir -p /r/run/dbus; chroot /r dbus-daemon --system --fork
-chroot /r su - deck -c 'dbus-run-session -- sh -c "/home/deck/.local/bin/luchd >/tmp/luchd.log 2>&1 & sleep 8; /home/deck/.local/bin/luchctl update; /home/deck/.local/bin/luchctl list | tail -3; busctl --user get-property dev.luch.Luch1 /dev/luch/Luch1 dev.luch.Luch1 Update; kill %1"; cat /tmp/luchd.log | head -20'
+# LUCH_REPORT_DSN empty: luchd and luchctl send no report from a test.
+chroot /r su - deck -c 'export LUCH_REPORT_DSN=; dbus-run-session -- sh -c "/home/deck/.local/bin/luchd >/tmp/luchd.log 2>&1 & sleep 8; /home/deck/.local/bin/luchctl update; /home/deck/.local/bin/luchctl list | tail -3; busctl --user get-property dev.luch.Luch1 /dev/luch/Luch1 dev.luch.Luch1 Update; kill %1"; cat /tmp/luchd.log | head -20'

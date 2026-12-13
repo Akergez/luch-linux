@@ -33,7 +33,8 @@ release() {
     printf '#!/bin/sh\necho %s\n' "$2" >"$1/bin/luch-kms"
     chmod -R a+rX "$1"; chmod 755 "$1"/bin/*
 }
-as_u() { su - u -c "$*"; }
+# LUCH_REPORT_DSN empty: no program of this test sends a report.
+as_u() { su - u -c "export LUCH_REPORT_DSN=; $*"; }
 
 echo "install, with the password"
 sudo_on; release /tmp/r1 1.0.0

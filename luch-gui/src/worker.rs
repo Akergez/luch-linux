@@ -584,15 +584,15 @@ async fn run(luchd: LuchProxy<'static>, command: Command, events: Events) {
             written(&luchd, done, &events).await;
         }
         // Names and addresses are replaced in it, as by default in the GNOME menu and `luchctl report`.
-        Command::Report(what, options) => {
+        Command::Report(form, what, options) => {
             let answer = luchd.report_with(&what, false, &options).await;
             let answer = answer.map(|json| Written::parse(&json)).map_err(words);
-            events.send(Event::Reported(answer));
+            events.send(Event::Reported(form, answer));
         }
-        Command::SendReport(path) => {
+        Command::SendReport(form, path) => {
             let answer = luchd.send_report(&path).await;
             let answer = answer.map(|json| report::sent(&json)).map_err(words);
-            events.send(Event::ReportSent(answer));
+            events.send(Event::ReportSent(form, answer));
         }
         Command::LoadReceiving => {
             if let Ok(on) = tokio::task::spawn_blocking(receiving).await {

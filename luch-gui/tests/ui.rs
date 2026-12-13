@@ -1034,6 +1034,7 @@ fn send_makes_the_report_and_sends_it_at_once_then_thanks_with_its_number() {
     assert_eq!(
         h.state().sent[2..],
         [Command::Report(
+            1,
             String::new(),
             r#"{"files":[],"send":true}"#.into()
         )]
@@ -1043,20 +1044,27 @@ fn send_makes_the_report_and_sends_it_at_once_then_thanks_with_its_number() {
         can_send: true,
     };
     let t = Instant::now();
-    let next = h.state_mut().model.apply(Event::Reported(Ok(written)), t);
+    let next = h
+        .state_mut()
+        .model
+        .apply(Event::Reported(1, Ok(written)), t);
     assert_eq!(
         next,
         [Command::SendReport(
+            1,
             "/home/a/.cache/luch/reports/r.zip".into()
         )]
     );
     h.run_steps(2);
     h.get_by_label("Sending…");
     h.state_mut().model.apply(
-        Event::ReportSent(Ok(luch_gui::report::Report::Sent(
-            "LUCH-1A2B3C4D".into(),
-            Vec::new(),
-        ))),
+        Event::ReportSent(
+            1,
+            Ok(luch_gui::report::Report::Sent(
+                "LUCH-1A2B3C4D".into(),
+                Vec::new(),
+            )),
+        ),
         t,
     );
     h.run_steps(2);
@@ -1075,9 +1083,10 @@ fn a_report_that_waits_thanks_without_a_number_and_a_build_that_sends_nothing_sa
     press(&mut h, "Report a Problem…");
     press(&mut h, "Send");
     let t = Instant::now();
-    h.state_mut()
-        .model
-        .apply(Event::ReportSent(Ok(luch_gui::report::Report::Queued)), t);
+    h.state_mut().model.apply(
+        Event::ReportSent(1, Ok(luch_gui::report::Report::Queued)),
+        t,
+    );
     h.run_steps(2);
     h.get_by_label("Thanks for the feedback!");
     h.get_by_label("It will be sent by itself as soon as the server can be reached.");
@@ -1090,12 +1099,49 @@ fn a_report_that_waits_thanks_without_a_number_and_a_build_that_sends_nothing_sa
         path: "/home/a/Downloads/r.zip".into(),
         can_send: false,
     };
-    let next = h.state_mut().model.apply(Event::Reported(Ok(written)), t);
+    let next = h
+        .state_mut()
+        .model
+        .apply(Event::Reported(2, Ok(written)), t);
     assert!(next.is_empty(), "nothing to send to");
     h.run_steps(2);
     h.get_by_label("This build can't send reports. Save the file and send it to us yourself.");
     h.get_by_label("The file is in /home/a/Downloads/r.zip.");
     h.get_by_label("Open the Folder");
+}
+
+#[test]
+fn what_comes_for_an_earlier_form_does_not_land_on_a_newer_one() {
+    let mut h = window(model(), "en");
+    press(&mut h, "Settings");
+    h.set_size(eframe::egui::vec2(460.0, 1400.0));
+    h.run_steps(2);
+    press(&mut h, "Report a Problem…");
+    press(&mut h, "Send");
+    press(&mut h, "Close");
+    press(&mut h, "Report a Problem…");
+    let t = Instant::now();
+    let w = |path: &str| Written {
+        path: path.into(),
+        can_send: true,
+    };
+    // The first form's report: still sent, as its person pressed Send, but the new form stays as it is.
+    let next = h
+        .state_mut()
+        .model
+        .apply(Event::Reported(1, Ok(w("/c/a.zip"))), t);
+    assert_eq!(next, [Command::SendReport(1, "/c/a.zip".into())]);
+    assert_eq!(h.state().model.report, None);
+    h.state_mut().model.apply(
+        Event::ReportSent(
+            1,
+            Ok(luch_gui::report::Report::Sent("LUCH-1".into(), Vec::new())),
+        ),
+        t,
+    );
+    assert_eq!(h.state().model.report, None);
+    h.run_steps(2);
+    assert!(h.query_by_label("Thanks for the feedback!").is_none());
 }
 
 #[test]
@@ -1128,6 +1174,7 @@ fn a_tvs_report_opens_the_form_joined_to_it_with_the_files_picked() {
     assert_eq!(
         h.state().sent.last(),
         Some(&Command::Report(
+            1,
             String::new(),
             format!(r#"{{"files":["/home/a/v.mp4"],"report":"{id}","send":true}}"#)
         ))

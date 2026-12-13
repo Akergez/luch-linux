@@ -1585,10 +1585,15 @@ impl Luch {
         options: String,
     ) -> fdo::Result<String> {
         let asked = problem::Asked::parse(&options).map_err(fdo::Error::InvalidArgs)?;
-        problem::report(self, &text, !keep_names, asked)
+        let send = asked.send;
+        let v = problem::report(self, &text, !keep_names, asked)
             .await
-            .map(|v| v.to_string())
-            .map_err(|e| fdo::Error::Failed(format!("cannot write the report: {e}")))
+            .map_err(|e| fdo::Error::Failed(format!("cannot write the report: {e}")))?;
+        // Made to be sent: it waits in the outbox from now on, and goes by itself if SendReport does not come.
+        if let (true, Some(path)) = (send && v["can_send"] == true, v["path"].as_str()) {
+            report_send::watch(&self.http, std::path::Path::new(path));
+        }
+        Ok(v.to_string())
     }
 
     /// "Report a problem"'s Send: the report at `path` (one `Report` made since luchd started) to the DSN this build

@@ -29,6 +29,7 @@ impl Model {
         self.report = Some(Report::Writing);
         let join = self.report_join.as_ref().map(|(r, _)| r.as_str());
         vec![Command::Report(
+            self.report_gen,
             what.into(),
             crate::report::options(&self.report_files, join),
         )]
@@ -40,6 +41,7 @@ impl Model {
             eprintln!("luch: {name} is reporting a problem ({report}), but a report is being written here");
             return;
         }
+        self.report_gen += 1;
         self.report_join = Some((report, name));
         self.report_files.clear();
         self.report = None;
@@ -55,6 +57,7 @@ impl Model {
 
     /// The person opened the form.
     pub fn report_opened(&mut self) {
+        self.report_gen += 1;
         self.report = None;
         self.report_join = None;
         self.report_files.clear();
@@ -86,11 +89,18 @@ impl Model {
         };
         let path = written.path.clone();
         self.report = Some(Report::Sending(written));
-        vec![Command::SendReport(path)]
+        vec![Command::SendReport(self.report_gen, path)]
     }
 
     /// The report is made: sent at once (the person pressed Send), or, in a build that sends nothing, the file shown.
-    pub(super) fn reported(&mut self, answer: Result<Written, String>) -> Vec<Command> {
+    pub(super) fn reported(&mut self, form: u64, answer: Result<Written, String>) -> Vec<Command> {
+        // An earlier form's report, the person pressed Send for it: it is still sent, without touching this form.
+        if form != self.report_gen {
+            return match answer {
+                Ok(w) if w.can_send => vec![Command::SendReport(form, w.path)],
+                _ => Vec::new(),
+            };
+        }
         self.report = Some(match answer {
             Ok(written) => Report::Written(written),
             Err(why) => Report::Failed(why),

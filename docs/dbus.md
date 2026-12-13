@@ -671,10 +671,13 @@ report is sent once the event is in. Returns JSON: `number` (`LUCH-` and the rep
 person to tell in a chat), `report`, `event_id`, `files` (each `name`, `title`, `bytes`, `way`: `inline`, `upload`
 or `left_out`, `sent`, and `error` when it did not go) and `not_sent` (the titles of those). Errors say why
 (unreachable, refused key, too many reports now, the same report being sent already: one send of a report at a time).
-A report from the outbox (`ReportWith`'s `send`) that cannot go now (no connection, 429, 5xx) is not an error: it
-waits there with what is needed to send it (`<zip>.json`), and luchd tries again by itself (after 1, 2, 4… minutes,
-then hourly, also after it restarts) until it is in, refused, or a week old; the answer is then `queued` (true),
-`why`, `report` and `number`. A report in the outbox leaves it once it is in. It answers only once the uploads are
+A report from the outbox (`ReportWith`'s `send`) waits there from the moment it is made, with what is needed to send
+it (`<zip>.json`, and its event's id, the same on every try: GlitchTip takes an id once, luch-files answers 409 to a
+file it has). luchd sends it by itself if no `SendReport` comes, and tries again (after 1, 2, 4… minutes, then hourly,
+also after it restarts) while it cannot go (no connection, 429, 5xx) or a file of it may still go to its event, until
+it is in, refused, or a week old. Such a `SendReport` is not an error: the answer is `queued` (true), `why`, `report`
+and `number`; with a file that may still go, the usual answer and `later` (true). One that is in leaves the outbox;
+one refused stays until luchd's next start, for a Send again. It answers only once the uploads are
 done, which can take long: call it with a long timeout.
 
 ### `TvReports() → s`

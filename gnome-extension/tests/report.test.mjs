@@ -169,6 +169,12 @@ test('SendReport is called with a long timeout: uploads take longer than D-Busâ€
     assert.match(ext, /const SEND_TIMEOUT_MS = 3 \* 3600 \* 1000;/);
 });
 
+test('a report dialog the person closed while sending tells the outcome in a notification; the extension going closes it quietly', () => {
+    const ext = readFileSync(new URL('../luch@toxblh.github.io/extension.js', import.meta.url), 'utf8');
+    assert.match(ext, /if \(closed\) \{\n\s+if \(!dialog\.luchGone\)\n\s+Main\.notify\(T\.reportTitle, text\);/);
+    assert.match(ext, /stopPicking\(\);\n\s+closeReport\(true\);/);
+});
+
 test('a file chooser still open goes with the extension', () => {
     const ext = readFileSync(new URL('../luch@toxblh.github.io/extension.js', import.meta.url), 'utf8');
     assert.match(ext, /stopPicking\(\);/);

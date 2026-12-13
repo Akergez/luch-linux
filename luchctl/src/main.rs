@@ -1272,10 +1272,14 @@ async fn run(args: &[String]) -> Result<(), String> {
                     );
                 }
                 eprintln!("sending it to the developers…");
-                let sent = p
-                    .send_report(v["path"].as_str().unwrap_or(""))
-                    .await
-                    .map_err(|err| format!("not sent: {}", e(err)))?;
+                // Not sent and not kept to go by itself (refused): the file is the person's way, where it is.
+                let sent = match p.send_report(v["path"].as_str().unwrap_or("")).await {
+                    Ok(sent) => sent,
+                    Err(err) => {
+                        print!("{}", report::lines(&out, a.keep));
+                        return Err(format!("not sent: {}", e(err)));
+                    }
+                };
                 print!("{}", report::sent(&sent));
             }
         }

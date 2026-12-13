@@ -229,6 +229,8 @@ pub fn answer(status: u16, body: &str, retry_after: Option<&str>) -> Result<(), 
 pub struct Failed {
     pub why: String,
     pub retry: bool,
+    /// The report is being sent now by another call: neither done nor refused.
+    pub busy: bool,
 }
 
 impl Failed {
@@ -236,6 +238,14 @@ impl Failed {
         Failed {
             why: why.into(),
             retry: false,
+            busy: false,
+        }
+    }
+
+    fn later(why: impl Into<String>) -> Failed {
+        Failed {
+            retry: true,
+            ..Failed::no(why)
         }
     }
 }
@@ -252,10 +262,7 @@ async fn post(http: &reqwest::Client, dsn: &Dsn, body: Vec<u8>) -> Result<(), Fa
         .body(body)
         .send()
         .await
-        .map_err(|e| Failed {
-            why: format!("cannot reach the developers' server: {e}"),
-            retry: true,
-        })?;
+        .map_err(|e| Failed::later(format!("cannot reach the developers' server: {e}")))?;
     let status = r.status().as_u16();
     let retry = r
         .headers()
@@ -264,8 +271,8 @@ async fn post(http: &reqwest::Client, dsn: &Dsn, body: Vec<u8>) -> Result<(), Fa
         .map(String::from);
     let body = r.text().await.unwrap_or_default();
     answer(status, &body, retry.as_deref()).map_err(|why| Failed {
-        why,
         retry: status == 429 || status >= 500,
+        ..Failed::no(why)
     })
 }
 
@@ -420,7 +427,7 @@ async fn upload(
     bytes: u64,
     pause: &Pause,
     no_check: &mut bool,
-) -> Result<(), (String, bool)> {
+) -> Result<(), (String, bool, bool)> {
     let mut retries = 0;
     let mut ask = bytes > files::CHECK_OVER;
     loop {
@@ -438,7 +445,7 @@ async fn upload(
             None => {
                 let r = put(http, url, path, bytes)
                     .await
-                    .map_err(|why| (why, false))?;
+                    .map_err(|why| (why, false, false))?;
                 ask = bytes > files::CHECK_OVER && files::ask_again_after(&r);
                 r
             }
@@ -449,7 +456,20 @@ async fn upload(
                 pause(s).await;
                 retries += 1;
             }
-            Next::Failed { stop_rest } => return Err((files::why(&r), stop_rest)),
+            Next::Failed { stop_rest } => return Err((files::why(&r), stop_rest, later(&r))),
+        }
+    }
+}
+
+/// Whether a file that did not go may go later, to the same event: the server not reached, busy, or not knowing the
+/// event yet; not one it refused.
+fn later(r: &Reply) -> bool {
+    match r {
+        Reply::Network => true,
+        Reply::Answer { status, error, .. } => {
+            matches!(*status, 429 | 502 | 503 | 504)
+                || (*status == 400 && error == "incomplete")
+                || (*status == 403 && error == "event_unknown")
         }
     }
 }
@@ -524,14 +544,21 @@ pub async fn send_with(
     path: &Path,
     pause: &Pause,
 ) -> Result<Value, String> {
-    send_once(http, dsn, path, pause).await.map_err(|f| f.why)
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    send_once(http, dsn, path, pause, &id)
+        .await
+        .map_err(|f| f.why)
 }
 
+/// One send of the report at `path` as event `id`: the same id each time it is tried again, so that a retry is the
+/// same event (GlitchTip takes an id it has once) and its files go to it (luch-files says 409 to one it has). JSON as
+/// [`send`], and `later` (true) when a file did not go but may go on a retry.
 async fn send_once(
     http: &reqwest::Client,
     dsn: &Dsn,
     path: &Path,
     pause: &Pause,
+    id: &str,
 ) -> Result<Value, Failed> {
     let m = made(path).ok_or_else(|| {
         Failed::no(format!(
@@ -539,7 +566,10 @@ async fn send_once(
             path.display()
         ))
     })?;
-    let _sending = Sending::begin(path).map_err(Failed::no)?;
+    let _sending = Sending::begin(path).map_err(|why| Failed {
+        busy: true,
+        ..Failed::no(why)
+    })?;
     // The person's files first, as they were attached, then the zip: (title, path, size or why it is not sent).
     let all: Vec<(String, PathBuf, Result<u64, String>)> = m
         .attached
@@ -558,7 +588,6 @@ async fn send_once(
         .map(|(t, _, s)| (t.as_str(), s.as_ref().ok().copied()))
         .collect();
     let plan = files::plan_files(&sizes);
-    let id = uuid::Uuid::new_v4().simple().to_string();
     let base =
         files::files_base(&dsn.url).ok_or_else(|| Failed::no("the report address has no host"))?;
     let mut out: Vec<Value> = Vec::new();
@@ -618,6 +647,7 @@ async fn send_once(
     // The event is in: the report is sent, whatever the uploads do.
     let mut stop: Option<String> = None;
     let mut no_check = false;
+    let mut again = false;
     for u in &uploads {
         let i = plan
             .iter()
@@ -630,7 +660,8 @@ async fn send_once(
         }
         match upload(http, &u.url, &all[i].1, u.bytes, pause, &mut no_check).await {
             Ok(()) => row["sent"] = json!(true),
-            Err((why, stop_rest)) => {
+            Err((why, stop_rest, may)) => {
+                again |= may;
                 eprintln!(
                     "[luchd] report {}: {} did not go: {why}",
                     number(&m.report),
@@ -648,16 +679,19 @@ async fn send_once(
         .filter(|r| r["sent"] != true)
         .map(|r| r["title"].clone())
         .collect();
-    Ok(
-        json!({"number": number(&m.report), "report": m.report, "event_id": id, "files": out,
-              "not_sent": not_sent}),
-    )
+    let mut v = json!({"number": number(&m.report), "report": m.report, "event_id": id, "files": out,
+                       "not_sent": not_sent});
+    if again {
+        v["later"] = json!(true);
+    }
+    Ok(v)
 }
 
 // ---------- the outbox: reports made to be sent, kept until they are in ----------
 
 /// Where a report made to be sent is written (ReportWith's `send`), never Downloads: `$XDG_CACHE_HOME/luch/reports`.
-/// One that could not go yet waits there with what SendReport needs (`<zip>.json`), tried again until it is in.
+/// Each waits there with what SendReport needs (`<zip>.json`, its note) until it is in: luchd sends it by itself if
+/// the person's SendReport does not come or does not get it through.
 pub fn outbox() -> Option<PathBuf> {
     std::env::var_os("XDG_CACHE_HOME")
         .map(PathBuf::from)
@@ -682,12 +716,27 @@ fn unix(t: SystemTime) -> u64 {
         .unwrap_or(0)
 }
 
+/// A waiting report's note: since when it waits, and its event's id, the same on every try.
+#[derive(Clone, Debug, PartialEq)]
+struct Note {
+    since: u64,
+    event: String,
+}
+
+/// The outbox's reports luchd looks after, by path, and those it has a task trying for (one each).
+static NOTES: Mutex<Option<HashMap<PathBuf, Note>>> = Mutex::new(None);
+static TRYING: Mutex<Option<std::collections::HashSet<PathBuf>>> = Mutex::new(None);
+
+fn note_of(zip: &Path) -> Option<Note> {
+    NOTES.lock().unwrap().as_ref()?.get(zip).cloned()
+}
+
 impl Made {
-    fn to_json(&self, since: u64) -> Value {
+    fn to_json(&self, note: &Note) -> Value {
         json!({
-            "v": 1, "since": since, "file": self.file, "what": self.what, "texts": self.texts, "app": self.app,
-            "os": self.os, "kernel": self.kernel, "machine": self.machine, "models": self.models,
-            "codec": self.codec, "report": self.report,
+            "v": 1, "since": note.since, "event_id": note.event, "file": self.file, "what": self.what,
+            "texts": self.texts, "app": self.app, "os": self.os, "kernel": self.kernel, "machine": self.machine,
+            "models": self.models, "codec": self.codec, "report": self.report,
             "attached": self.attached.iter().map(|a| json!({
                 "path": a.path.to_string_lossy(), "name": a.name, "bytes": a.bytes,
                 "mtime": a.mtime.and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map(|d| d.as_nanos() as u64),
@@ -695,7 +744,7 @@ impl Made {
         })
     }
 
-    fn from_json(v: &Value) -> Option<(Made, u64)> {
+    fn from_json(v: &Value) -> Option<(Made, Note)> {
         let s = |k: &str| v[k].as_str().map(String::from);
         let strings = |k: &str| -> Option<Vec<String>> {
             v[k].as_array()?
@@ -722,6 +771,10 @@ impl Made {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        let note = Note {
+            since: v["since"].as_u64()?,
+            event: s("event_id").filter(|e| luch_proto::report_files::is_report_id(e))?,
+        };
         Some((
             Made {
                 file: s("file")?,
@@ -736,23 +789,89 @@ impl Made {
                 report: s("report")?,
                 attached,
             },
-            v["since"].as_u64()?,
+            note,
         ))
     }
 }
 
-/// The report at `zip` is done with (in, or given up): it and its waiting note go.
-fn forget(zip: &Path) {
+/// The report at `zip` waits, with `note`: on disk (written aside and renamed, never half a note) and here.
+fn hold(zip: &Path, m: &Made, note: Note) {
+    let tmp = zip.with_extension("zip.json.part");
+    let written = std::fs::write(&tmp, m.to_json(&note).to_string())
+        .and_then(|_| std::fs::rename(&tmp, waiting(zip)));
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        eprintln!(
+            "[luchd] report {}: cannot keep its note ({e}): it waits only while luchd runs",
+            number(&m.report)
+        );
+    }
+    NOTES
+        .lock()
+        .unwrap()
+        .get_or_insert_with(HashMap::new)
+        .insert(zip.to_path_buf(), note);
+}
+
+/// The report at `zip` waits no more (refused): its note goes, the report stays for the person's Send again until
+/// luchd's next start.
+fn let_go(zip: &Path) {
     let _ = std::fs::remove_file(waiting(zip));
+    if let Some(n) = NOTES.lock().unwrap().as_mut() {
+        n.remove(zip);
+    }
+}
+
+/// The report at `zip` is done with (in, or given up): it and its note go.
+fn forget(zip: &Path) {
+    let_go(zip);
     let _ = std::fs::remove_file(zip);
     if let Some(all) = MADE.lock().unwrap().as_mut() {
         all.remove(zip);
     }
 }
 
-/// SendReport: sends the report at `path`; a report from the outbox that cannot go now (no connection, the server
-/// busy or down) waits there and goes by itself later: then JSON `queued` (true), `why`, `report` and `number`.
-/// One that is in leaves the outbox. A report in Downloads (made for the person to hand over) is never kept.
+/// A task tries the report at `zip` again until it is done with, unless one does already.
+fn try_later(http: &reqwest::Client, dsn: &Dsn, zip: &Path, pause: &Pause) {
+    if TRYING
+        .lock()
+        .unwrap()
+        .get_or_insert_with(Default::default)
+        .insert(zip.to_path_buf())
+    {
+        tokio::spawn(keep_trying(
+            http.clone(),
+            dsn.clone(),
+            zip.to_path_buf(),
+            pause.clone(),
+        ));
+    }
+}
+
+/// ReportWith made the report at `zip` to be sent: from now on it waits in the outbox, and goes by itself if the
+/// person's SendReport does not come (the window closed first) or does not get it through.
+pub fn watch(http: &reqwest::Client, zip: &Path) {
+    if let Some(dsn) = dsn() {
+        watch_in(http, &dsn, zip, sleep(), outbox().as_deref());
+    }
+}
+
+fn watch_in(http: &reqwest::Client, dsn: &Dsn, zip: &Path, pause: Pause, outbox: Option<&Path>) {
+    let Some(m) = made(zip).filter(|_| outbox.is_some_and(|o| zip.parent() == Some(o))) else {
+        return;
+    };
+    let note = Note {
+        since: unix(SystemTime::now()),
+        event: new_report_id(),
+    };
+    hold(zip, &m, note);
+    try_later(http, dsn, zip, &pause);
+}
+
+/// SendReport: sends the report at `path`. One from the outbox that cannot go now (no connection, the server busy
+/// or down) waits there and goes by itself later: then JSON `queued` (true), `why`, `report` and `number`; one that
+/// is in leaves it, unless a file of it may still go to its event (`later`). A report in Downloads (made for the
+/// person to hand over) is never kept.
 pub async fn send_or_keep(http: &reqwest::Client, dsn: &Dsn, path: &Path) -> Result<Value, String> {
     send_or_keep_in(http, dsn, path, sleep(), outbox().as_deref()).await
 }
@@ -765,66 +884,81 @@ async fn send_or_keep_in(
     outbox: Option<&Path>,
 ) -> Result<Value, String> {
     let ours = outbox.is_some_and(|o| path.parent() == Some(o));
-    match send_once(http, dsn, path, &pause).await {
+    let note = note_of(path).unwrap_or_else(|| Note {
+        since: unix(SystemTime::now()),
+        event: new_report_id(),
+    });
+    let wait = |why: &str| {
+        let Some(m) = made(path) else { return };
+        if note_of(path).is_none() {
+            hold(path, &m, note.clone());
+        }
+        eprintln!(
+            "[luchd] report {} not all in now ({why}): it goes by itself",
+            number(&m.report)
+        );
+        try_later(http, dsn, path, &pause);
+    };
+    match send_once(http, dsn, path, &pause, &note.event).await {
+        Ok(v) if ours && v["later"] == true => {
+            wait("a file did not go");
+            Ok(v)
+        }
         Ok(v) => {
             if ours {
                 forget(path);
             }
             Ok(v)
         }
+        Err(f) if f.busy => Err(f.why),
         Err(f) if f.retry && ours => {
-            let m = made(path).ok_or(f.why.clone())?;
-            let since = unix(SystemTime::now());
-            std::fs::write(waiting(path), m.to_json(since).to_string())
-                .map_err(|e| format!("{}; and it could not be kept to send later: {e}", f.why))?;
-            eprintln!(
-                "[luchd] report {} not sent now ({}): kept, it goes by itself",
-                number(&m.report),
-                f.why
-            );
-            tokio::spawn(keep_trying(
-                http.clone(),
-                dsn.clone(),
-                path.to_path_buf(),
-                pause,
-                since,
-            ));
-            Ok(
-                json!({"queued": true, "why": f.why, "report": m.report, "number": number(&m.report)}),
-            )
+            wait(&f.why);
+            let report = made(path).map(|m| m.report).unwrap_or_default();
+            Ok(json!({"queued": true, "why": f.why, "number": number(&report), "report": report}))
         }
-        Err(f) => Err(f.why),
+        Err(f) => {
+            if ours {
+                let_go(path);
+            }
+            Err(f.why)
+        }
     }
 }
 
-/// Tries a waiting report again, after longer and longer pauses, until it is in, refused, or a week old.
-async fn keep_trying(http: reqwest::Client, dsn: Dsn, zip: PathBuf, pause: Pause, since: u64) {
+/// Tries a waiting report again, after longer and longer pauses, until it is in, refused, done with by a SendReport,
+/// or a week old. A send of it under way (the person's SendReport) is waited for, not taken for a refusal.
+async fn keep_trying(http: reqwest::Client, dsn: Dsn, zip: PathBuf, pause: Pause) {
     let mut wait = RETRY_FIRST;
     loop {
         pause(wait).await;
-        match send_once(&http, &dsn, &zip, &pause).await {
-            Ok(v) => {
+        let Some(note) = note_of(&zip) else { break };
+        let young = unix(SystemTime::now()).saturating_sub(note.since) < KEEP_TRYING;
+        match send_once(&http, &dsn, &zip, &pause, &note.event).await {
+            Ok(v) if v["later"] != true || !young => {
                 eprintln!(
                     "[luchd] report {} delivered",
                     v["number"].as_str().unwrap_or("?")
                 );
                 forget(&zip);
-                return;
+                break;
             }
-            Err(f) if f.retry && unix(SystemTime::now()).saturating_sub(since) < KEEP_TRYING => {
-                wait = (wait * 2).min(RETRY_MAX);
-            }
+            Ok(_) => wait = (wait * 2).min(RETRY_MAX),
+            Err(f) if f.busy => {}
+            Err(f) if f.retry && young => wait = (wait * 2).min(RETRY_MAX),
             Err(f) => {
                 eprintln!("[luchd] report {} given up: {}", zip.display(), f.why);
                 forget(&zip);
-                return;
+                break;
             }
         }
     }
+    if let Some(t) = TRYING.lock().unwrap().as_mut() {
+        t.remove(&zip);
+    }
 }
 
-/// At luchd's start: the reports still waiting in the outbox go on trying; what a send left there (a report
-/// made to be sent that is not waiting) goes.
+/// At luchd's start: the reports still waiting in the outbox go on trying; what a send left there that waits for
+/// nothing (no note) goes. A note that cannot be read is kept, with its report, until it is a week old.
 /// A luchd that sends nothing (LUCH_REPORT_DSN empty) leaves them for one that does.
 pub fn resume(http: &reqwest::Client) {
     if let Some(dsn) = dsn() {
@@ -836,26 +970,52 @@ fn resume_in(http: &reqwest::Client, dsn: &Dsn, outbox: Option<&Path>, pause: Pa
     let Some(rd) = outbox.and_then(|o| std::fs::read_dir(o).ok()) else {
         return;
     };
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     let names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     for p in &names {
         let name = p.to_string_lossy();
         if name.ends_with(".zip.json") {
             let zip = p.with_extension("");
-            let note = std::fs::read_to_string(p).ok();
-            match note.and_then(|t| Made::from_json(&serde_json::from_str(&t).ok()?)) {
-                Some((m, since)) if zip.is_file() => {
-                    keep(&zip, m);
-                    tokio::spawn(keep_trying(
-                        http.clone(),
-                        dsn.clone(),
-                        zip,
-                        pause.clone(),
-                        since,
-                    ));
-                }
-                _ => forget(&zip),
+            if !zip.is_file() {
+                let _ = std::fs::remove_file(p);
+                continue;
             }
-        } else if name.ends_with(".zip") && !waiting(p).exists() {
+            let read = std::fs::read_to_string(p).ok();
+            let Some((mut m, note)) =
+                read.and_then(|t| Made::from_json(&serde_json::from_str(&t).ok()?))
+            else {
+                let old = std::fs::metadata(p)
+                    .and_then(|md| md.modified())
+                    .map(|t| unix(SystemTime::now()).saturating_sub(unix(t)) > KEEP_TRYING)
+                    .unwrap_or(false);
+                eprintln!(
+                    "[luchd] {}: cannot read the note{}",
+                    p.display(),
+                    if old { ", a week old: removed" } else { "" }
+                );
+                if old {
+                    forget(&zip);
+                }
+                continue;
+            };
+            // The files attached are taken again as ReportWith takes them: what moved under a hidden or secret folder
+            // since, or is a link now, does not go.
+            m.attached
+                .retain(|a| match check_file(&a.path, home.as_deref()) {
+                    Ok(c) => c.path == a.path,
+                    Err(why) => {
+                        eprintln!("[luchd] report {}: {why}", number(&m.report));
+                        false
+                    }
+                });
+            keep(&zip, m);
+            NOTES
+                .lock()
+                .unwrap()
+                .get_or_insert_with(HashMap::new)
+                .insert(zip.clone(), note);
+            try_later(http, dsn, &zip, &pause);
+        } else if name.ends_with(".zip") && !waiting(p).exists() && made(p).is_none() {
             let _ = std::fs::remove_file(p);
         }
     }
@@ -1364,8 +1524,12 @@ pub(crate) mod tests {
         path
     }
 
+    fn new_outbox() -> PathBuf {
+        std::env::temp_dir().join(format!("luch-outbox-{}", uuid::Uuid::new_v4()))
+    }
+
     async fn gone(p: &Path) {
-        for _ in 0..200 {
+        for _ in 0..300 {
             if !p.exists() {
                 return;
             }
@@ -1374,9 +1538,14 @@ pub(crate) mod tests {
         panic!("{} is still there", p.display());
     }
 
+    /// Pauses of a few milliseconds: luchd's own tries come at once, yet give the test its turn.
+    fn short() -> Pause {
+        Arc::new(|_| Box::pin(tokio::time::sleep(Duration::from_millis(5))))
+    }
+
     #[tokio::test]
-    async fn a_report_that_cannot_go_now_waits_and_goes_by_itself() {
-        let outbox = std::env::temp_dir().join(format!("luch-outbox-{}", uuid::Uuid::new_v4()));
+    async fn a_report_that_cannot_go_now_waits_and_goes_by_itself_as_the_same_event() {
+        let outbox = new_outbox();
         let path = in_outbox(&outbox);
         let (port, mut got) = fake_server(vec![(503, "{}"), (200, r#"{"id":"x"}"#)]).await;
         let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
@@ -1387,8 +1556,12 @@ pub(crate) mod tests {
         assert_eq!(r["queued"], true);
         assert_eq!(r["number"], number(REPORT));
         assert!(r["why"].as_str().unwrap().contains("HTTP 503"), "{r}");
-        got.recv().await.unwrap();
-        got.recv().await.expect("tried again by itself");
+        let first = the_event(&got.recv().await.unwrap());
+        let again = the_event(&got.recv().await.expect("tried again by itself"));
+        assert_eq!(
+            first["event_id"], again["event_id"],
+            "the same event, not a second one"
+        );
         gone(&path).await;
         assert!(!waiting(&path).exists());
         assert_eq!(took.lock().unwrap()[0], RETRY_FIRST);
@@ -1396,8 +1569,96 @@ pub(crate) mod tests {
     }
 
     #[tokio::test]
-    async fn a_report_sent_or_refused_leaves_the_outbox_and_one_in_downloads_is_never_kept() {
-        let outbox = std::env::temp_dir().join(format!("luch-outbox-{}", uuid::Uuid::new_v4()));
+    async fn a_report_made_to_be_sent_goes_by_itself_when_no_send_report_comes() {
+        let outbox = new_outbox();
+        let path = in_outbox(&outbox);
+        let (port, mut got) = fake_server(vec![(200, r#"{"id":"x"}"#)]).await;
+        let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
+        watch_in(&reqwest::Client::new(), &dsn, &path, short(), Some(&outbox));
+        assert!(waiting(&path).exists(), "it waits on disk from the start");
+        let note: Value =
+            serde_json::from_str(&std::fs::read_to_string(waiting(&path)).unwrap()).unwrap();
+        let e = the_event(&got.recv().await.expect("sent by itself"));
+        assert_eq!(e["event_id"], note["event_id"]);
+        gone(&path).await;
+        let _ = std::fs::remove_dir_all(outbox);
+    }
+
+    #[tokio::test]
+    async fn a_send_under_way_is_waited_for_and_one_task_tries_each_report() {
+        let outbox = new_outbox();
+        let path = in_outbox(&outbox);
+        let (port, mut got) =
+            fake_server(vec![(200, r#"{"id":"x"}"#), (200, r#"{"id":"x"}"#)]).await;
+        let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
+        let busy = Sending::begin(&path).unwrap();
+        let http = reqwest::Client::new();
+        watch_in(&http, &dsn, &path, short(), Some(&outbox));
+        let since = note_of(&path).unwrap().since;
+        try_later(&http, &dsn, &path, &short());
+        tokio::time::sleep(Duration::from_millis(60)).await;
+        assert!(
+            path.exists() && waiting(&path).exists(),
+            "a send under way is not a refusal"
+        );
+        assert_eq!(note_of(&path).unwrap().since, since);
+        drop(busy);
+        got.recv().await.expect("sent once the other send is over");
+        gone(&path).await;
+        tokio::time::sleep(Duration::from_millis(30)).await;
+        assert!(got.try_recv().is_err(), "one task, one event");
+        let _ = std::fs::remove_dir_all(outbox);
+    }
+
+    #[tokio::test]
+    async fn a_file_that_may_still_go_keeps_the_report_waiting_for_its_event() {
+        let outbox = new_outbox();
+        std::fs::create_dir_all(&outbox).unwrap();
+        let path = outbox.join("Luch-report-2026-01-02-0304.zip");
+        std::fs::write(&path, b"PK\x03\x04 zip bytes").unwrap();
+        let big = outbox.join("screen.mp4");
+        std::fs::write(&big, vec![7u8; 300 * 1024]).unwrap();
+        let c = check_file(&big, None).unwrap();
+        let mut m = sample();
+        m.attached.push(Attached {
+            path: c.path,
+            name: "screen.mp4".into(),
+            bytes: c.bytes,
+            mtime: c.mtime,
+        });
+        keep(&path, m);
+        // The event goes in; the upload's connection drops, and then nobody answers.
+        let (port, _got) = fake_server_with(vec![
+            Answer::Reply(200, r#"{"id":"x"}"#, Vec::new()),
+            Answer::Drop,
+        ])
+        .await;
+        let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
+        // luchd's own later try never comes in this test.
+        let pause: Pause = Arc::new(|s| {
+            if s >= RETRY_FIRST {
+                Box::pin(std::future::pending())
+            } else {
+                Box::pin(async {})
+            }
+        });
+        let r = send_or_keep_in(&reqwest::Client::new(), &dsn, &path, pause, Some(&outbox))
+            .await
+            .unwrap();
+        assert_eq!(r["number"], number(REPORT), "the report is in");
+        assert_eq!(r["later"], true);
+        assert!(path.exists(), "the zip stays for the file to go");
+        assert_eq!(
+            note_of(&path).unwrap().event,
+            r["event_id"].as_str().unwrap()
+        );
+        let _ = std::fs::remove_dir_all(outbox);
+    }
+
+    #[tokio::test]
+    async fn a_report_sent_leaves_the_outbox_a_refused_one_waits_no_more_and_one_in_downloads_is_never_kept(
+    ) {
+        let outbox = new_outbox();
         let path = in_outbox(&outbox);
         let (port, _got) = fake_server(vec![(200, r#"{"id":"x"}"#)]).await;
         let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
@@ -1409,13 +1670,27 @@ pub(crate) mod tests {
         assert!(!path.exists(), "in: nothing left in the cache");
 
         let path = in_outbox(&outbox);
+        watch_in(
+            &reqwest::Client::new(),
+            &dsn,
+            &path,
+            Arc::new(|_| Box::pin(std::future::pending())),
+            Some(&outbox),
+        );
         let (port, _got) = fake_server(vec![(400, r#"{"detail":"bad"}"#)]).await;
         let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
         let e = send_or_keep_in(&reqwest::Client::new(), &dsn, &path, sleep(), Some(&outbox))
             .await
             .unwrap_err();
         assert!(e.contains("HTTP 400"), "{e}");
-        assert!(!waiting(&path).exists(), "refused: not tried again");
+        assert!(
+            !waiting(&path).exists() && note_of(&path).is_none(),
+            "refused: not tried again"
+        );
+        assert!(
+            path.exists() && made(&path).is_some(),
+            "kept for Send again"
+        );
 
         // A file in Downloads with nobody to take it: an error, as before, not kept.
         let (dir, path) = made_with(&[]);
@@ -1431,7 +1706,7 @@ pub(crate) mod tests {
 
     #[tokio::test]
     async fn a_waiting_report_survives_luchd_restarting() {
-        let outbox = std::env::temp_dir().join(format!("luch-outbox-{}", uuid::Uuid::new_v4()));
+        let outbox = new_outbox();
         let path = in_outbox(&outbox);
         let mut m = sample();
         let file = outbox.join("voice.m4a");
@@ -1443,29 +1718,43 @@ pub(crate) mod tests {
             bytes: c.bytes,
             mtime: c.mtime,
         });
-        let (back, since) =
-            Made::from_json(&serde_json::from_str(&m.to_json(42).to_string()).unwrap()).unwrap();
-        assert_eq!(since, 42);
+        let note = Note {
+            since: unix(SystemTime::now()),
+            event: new_report_id(),
+        };
+        let (back, n) =
+            Made::from_json(&serde_json::from_str(&m.to_json(&note).to_string()).unwrap()).unwrap();
+        assert_eq!(n, note);
         assert_eq!(back.attached, m.attached);
         assert_eq!(
             (back.texts, back.report, back.models),
             (m.texts.clone(), m.report.clone(), m.models.clone())
         );
-        std::fs::write(
-            waiting(&path),
-            m.to_json(unix(SystemTime::now())).to_string(),
-        )
-        .unwrap();
-        MADE.lock().unwrap().as_mut().unwrap().remove(&path); // a new luchd knows nothing of it
+        std::fs::write(waiting(&path), m.to_json(&note).to_string()).unwrap();
+        // A new luchd knows nothing of it.
+        MADE.lock().unwrap().as_mut().unwrap().remove(&path);
         let stale = outbox.join("Luch-report-2026-01-01-0000.zip");
         std::fs::write(&stale, b"PK").unwrap();
+        let unread = outbox.join("Luch-report-2026-01-01-0001.zip");
+        std::fs::write(&unread, b"PK").unwrap();
+        std::fs::write(waiting(&unread), b"{not a note").unwrap();
 
         let (port, mut got) = fake_server(vec![(200, r#"{"id":"x"}"#)]).await;
         let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
         let (pause, _) = pauses();
         resume_in(&reqwest::Client::new(), &dsn, Some(&outbox), pause);
         assert!(!stale.exists(), "a send's leftover goes");
+        assert!(
+            unread.exists() && waiting(&unread).exists(),
+            "a note it cannot read is kept, not its report lost"
+        );
         let g = got.recv().await.expect("sent after the restart");
+        let e = the_event(&g);
+        assert_eq!(
+            e["event_id"],
+            note.event.as_str(),
+            "as the event it was before"
+        );
         assert!(String::from_utf8_lossy(&g.body).contains(REPORT));
         gone(&path).await;
         let _ = std::fs::remove_dir_all(outbox);

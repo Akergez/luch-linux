@@ -133,10 +133,11 @@ pub enum Command {
     RemoveIntegration(String),
     /// "auto", "on" or "off".
     SetTrayIcon(String),
-    /// Write a report file saying what happened, with ReportWith's options (the files attached, a TV's report).
-    Report(String, String),
-    /// Send the report at this path to the developers.
-    SendReport(String),
+    /// Write a report file saying what happened, with ReportWith's options (the files attached, a TV's report); the
+    /// form it is for (Model's report generation), echoed in the answer.
+    Report(u64, String, String),
+    /// Send the report at this path to the developers, for that form.
+    SendReport(u64, String),
     /// This computer as a receiver: luch-recv's user service.
     LoadReceiving,
     SetReceiving(bool),
@@ -227,9 +228,10 @@ pub enum Event {
     Integrated(String, Result<String, String>),
     /// An integration changed (`IntegrationsChanged`): PackageKit's install is over, with its error if any.
     IntegrationChanged(String, String),
-    Reported(Result<Written, String>),
-    /// Sent (the report's number and the files that did not go) or queued (report::sent).
-    ReportSent(Result<crate::report::Report, String>),
+    /// For the form of that generation (Command::Report).
+    Reported(u64, Result<Written, String>),
+    /// Sent (the report's number and the files that did not go) or queued (report::sent), for that form.
+    ReportSent(u64, Result<crate::report::Report, String>),
     /// Open the report form joined to a TV's report (luchd's OpenReport): its id and the TV's name.
     OpenReport(String, String),
     /// Whether this computer receives; `None` where luch-recv is not installed.
