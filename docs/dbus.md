@@ -4,7 +4,7 @@
 
 `luchd` owns the well-known name **`dev.luch.Luch1`** on the **session bus** and serves one object,
 **`/dev/luch/Luch1`**, with one interface, **`dev.luch.Luch1`**. Everything the CLI (`luchctl`), the
-GNOME extension and the Phosh tile (`phosh-plugin/`: `Receivers`, `Devices`, `Sources`, `Mirror`, `StopMirror`,
+GNOME extension, the KDE widget (`packaging/plasmoid/`) and the Phosh tile (`phosh-plugin/`: `Receivers`, `Devices`, `Sources`, `Mirror`, `StopMirror`,
 `Refresh`, `RefreshLevels`, and the signals `ReceiversChanged`, `LevelsChanged`, `MirrorProgress`, `MirrorFailed`) do
 goes through it, so any other front-end can do the same.
 

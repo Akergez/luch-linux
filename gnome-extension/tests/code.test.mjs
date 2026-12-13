@@ -1,6 +1,7 @@
 // The code typed in the pairing dialog: how many digits it may have, what the field hints, what goes to luchd.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
+import {readFileSync} from 'node:fs';
 import {codeRule, cleanCode, codeProblem, askedFor, cleanPassword, asksForPairing, pairingId, codeWait}
     from '../luch@toxblh.github.io/code.js';
 
@@ -80,4 +81,15 @@ test('an LG in HomeKit\'s backoff takes its code after luchd\'s wait_s: the dial
     assert.equal(codeWait(airplay), 0);
     assert.equal(codeWait({step: 'code', digits: 6}), 0);
     assert.equal(codeWait(null), 0);
+});
+
+test('the KDE widget pairs with the same code', () => {
+    const plasmoid = new URL('../../packaging/plasmoid/contents/ui/', import.meta.url);
+    assert.equal(readFileSync(new URL('code.mjs', plasmoid), 'utf8'),
+        readFileSync(new URL('../luch@toxblh.github.io/code.js', import.meta.url), 'utf8'));
+    const qml = readFileSync(new URL('main.qml', plasmoid), 'utf8');
+    assert.match(qml, /import "code.mjs" as Code/);
+    // It talks to luchd itself, not through luchctl's printed words.
+    assert.match(qml, /DBus\.SessionBus\.asyncCall/);
+    assert.doesNotMatch(qml, /ctl \+ "(list|mirror|pair|stop|show)/);
 });

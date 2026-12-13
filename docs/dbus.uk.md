@@ -4,7 +4,7 @@
 
 `luchd` займає ім’я **`dev.luch.Luch1`** на **сеансовій шині** й обслуговує один об’єкт
 **`/dev/luch/Luch1`** з інтерфейсом **`dev.luch.Luch1`**. Усе, що роблять `luchctl`, розширення
-GNOME і плитка Phosh (`phosh-plugin/`: `Receivers`, `Devices`, `Sources`, `Mirror`, `StopMirror`, `Refresh`,
+GNOME, віджет KDE (`packaging/plasmoid/`) і плитка Phosh (`phosh-plugin/`: `Receivers`, `Devices`, `Sources`, `Mirror`, `StopMirror`, `Refresh`,
 `RefreshLevels` і сигнали `ReceiversChanged`, `LevelsChanged`, `MirrorProgress`, `MirrorFailed`), іде через нього, тож
 будь-який інший інтерфейс може робити те саме.
 

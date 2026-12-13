@@ -1,8 +1,11 @@
 #!/bin/sh
 # luchctl for the Luch widget, however Luch was installed: install.sh (~/.local/bin, or ~/.cargo/bin for a build), a
-# package (PATH), or the Flatpak. Also what the widget's buttons do when there is no luchd to talk to:
+# package (PATH), or the Flatpak. The widget talks to luchd over D-Bus; this is only for what D-Bus cannot do while
+# there is no luchd:
+#   --check     exit 0 when Luch is installed (whether luchd runs or not)
 #   --start     start luchd's user service (install.sh's luchd.service, or the Flatpak's luchd-flatpak.service)
 #   --install   open a terminal with the usual install (install.sh: no Flatpak), as the README says
+# Anything else runs that luchctl with those words.
 # "luch-widget: no-luch" on stderr and exit 127: Luch is not installed.
 URL=https://github.com/Luch-stream/luch-linux/releases/latest/download/install.sh
 
@@ -25,11 +28,14 @@ case "${1:-}" in
     ;;
 esac
 
+check=
+[ "${1:-}" = --check ] && check=1
 for c in "$HOME/.local/bin/luchctl" "$HOME/.cargo/bin/luchctl"; do
-    [ -x "$c" ] && exec "$c" "$@"
+    [ -x "$c" ] && { [ -n "$check" ] && exit 0; exec "$c" "$@"; }
 done
-c=$(command -v luchctl 2>/dev/null) && exec "$c" "$@"
+c=$(command -v luchctl 2>/dev/null) && { [ -n "$check" ] && exit 0; exec "$c" "$@"; }
 if command -v flatpak >/dev/null 2>&1 && flatpak info toxblh.luch.Luch >/dev/null 2>&1; then
+    [ -n "$check" ] && exit 0
     exec flatpak run --command=luchctl toxblh.luch.Luch "$@"
 fi
 echo "luch-widget: no-luch" >&2

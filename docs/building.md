@@ -74,7 +74,7 @@ Luch builds as one source package with parts no desktop needs to share:
 |---|---|---|
 | `luch` | `luchd`, `luchctl`, `luch-kms`, `luch-recv`, `luch-gui`, the user services, `share/luch/integrations` | Avahi, PipeWire, GStreamer's plugins; nothing of GNOME or KDE |
 | `gnome-shell-extension-luch` (noarch) | `share/gnome-shell/extensions/luch@toxblh.github.io` | `luch`, `gnome-shell` ≥ the oldest `shell-version` in its `metadata.json` |
-| `plasma-applet-luch` (noarch) | `share/plasma/plasmoids/toxblh.luch.panel` | `luch`, Plasma 6 |
+| `plasma-applet-luch` (noarch) | `share/plasma/plasmoids/toxblh.luch.panel` | `luch`, Plasma 6.2 |
 | `luch-nautilus` (noarch) | `share/nautilus-python/extensions/luch.py` | `luch`, `nautilus-python` |
 | `luch-dolphin` (noarch) | `share/kio/servicemenus/luch-*.desktop` | `luch` |
 | `luch-phosh` | `<libdir>/phosh/plugins/libphosh-plugin-luch-quick-setting.so` and `.plugin` | `luch`, `phosh` |
