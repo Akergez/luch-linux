@@ -527,10 +527,20 @@ mod tests {
     /// a 144 Hz screen.
     #[test]
     fn a_still_screen_gets_the_full_rate_however_long_a_picture_takes() {
-        for busy in [300, 4_600, 9_000] {
+        for busy in [300, 4_600, 9_000, 13_000, 15_000] {
             let fps = paced_fps(16, 60, busy, 0);
             assert!((59..=61).contains(&fps), "{busy} µs a picture: {fps} fps");
         }
+        let fps = paced_fps(20, 50, 18_000, 0);
+        assert!(
+            (49..=51).contains(&fps),
+            "a 50 fps mode, 18 ms a picture: {fps}"
+        );
+        let fps = paced_fps(33, 30, 31_000, 0);
+        assert!(
+            (29..=31).contains(&fps),
+            "a 30 fps mode, 31 ms a picture: {fps}"
+        );
         let fps = paced_fps(20, 50, 4_600, 0);
         assert!((49..=51).contains(&fps), "a 50 fps mode: {fps}");
         let fps = paced_fps(33, 30, 4_600, 0);

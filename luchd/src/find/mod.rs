@@ -366,7 +366,7 @@ pub struct Finder {
     /// Written only without an await in between (a std mutex): a progress lands in the order it was made.
     last: Arc<std::sync::Mutex<FindState>>,
     /// The running climb's task, ended when a new Find replaces a stuck one.
-    task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
+    task: Arc<std::sync::Mutex<Option<tokio::task::JoinHandle<()>>>>,
 }
 
 /// Refresh climbs the automatic ladder at most this often; mDNS is refreshed every time anyway.
@@ -412,7 +412,14 @@ impl Finder {
         let (me, mode) = (self.clone(), mode.to_string());
         let conn = conn.clone();
         let mut task = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        // A stuck climb this one replaces is ended, and gone, before this one holds the picker: its hold has the same
+        // name, and its end let go of it after this one took it.
+        let old = task.take();
         let climbing = tokio::spawn(async move {
+            if let Some(old) = old {
+                old.abort();
+                let _ = old.await;
+            }
             // Whatever ends this task (a panic, or a new Find that replaced it), the climb is not left running.
             let _ending = Ending::new(me.last.clone(), run);
             me.prune().await;
@@ -443,10 +450,7 @@ impl Finder {
             };
             me.state().finish(run, p, Instant::now());
         });
-        // A stuck climb this one replaces is ended.
-        if let Some(old) = task.replace(climbing.abort_handle()) {
-            old.abort();
-        }
+        *task = Some(climbing);
         Ok(())
     }
 

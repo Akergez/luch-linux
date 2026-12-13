@@ -167,7 +167,8 @@ impl Scout {
     /// A picker closed, or its caller left the bus. The last one ends the burst running at once.
     pub fn close(&self, who: &str) {
         let last = {
-            let mut i = self.inner.lock().unwrap();
+            // Also from a drop while a climb unwinds (`holding`): never a second panic.
+            let mut i = self.inner.lock().unwrap_or_else(|e| e.into_inner());
             if !i.holders.remove(who) || !i.holders.is_empty() {
                 false
             } else {

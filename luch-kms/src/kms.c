@@ -116,11 +116,10 @@ int luch_kms_pace(LuchPace *p, int64_t now, int changed, int force) {
 
 // The picture taken at `taken` was encoded and sent by `sent`. The repeat is timed from when it was taken: timed from
 // `sent`, a still screen got one picture per keepalive plus the convert and encode (48 a second at 1080p, not 60).
-// But never less than half a keepalive after `sent`: a picture slower than the keepalive (the CPU at a big size) does
-// not make the repeats go back to back.
+// But a picture slower than the keepalive (the CPU at a big size) is followed by half a keepalive's rest, so the
+// repeats do not go back to back; a quicker one keeps the full rate.
 void luch_kms_paced(LuchPace *p, int64_t taken, int64_t sent) {
-    int64_t rest = sent - p->keepalive_us / 2;
-    p->last_out = taken > rest ? taken : rest;
+    p->last_out = sent - taken >= p->keepalive_us ? sent - p->keepalive_us / 2 : taken;
 }
 
 
