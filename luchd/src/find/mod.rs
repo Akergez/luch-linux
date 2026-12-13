@@ -31,7 +31,6 @@ use std::{
 
 use serde_json::{json, Value};
 use tokio::{
-    sync::Mutex,
     task::JoinSet,
     time::{timeout, Instant},
 };
@@ -288,11 +287,86 @@ pub struct Ctx {
     pub discovery: crate::discovery::Discovery,
 }
 
+/// A climb that has run this long is taken as stuck: a new Find replaces it (a whole climb takes about a minute).
+const STALE_AFTER: Duration = Duration::from_secs(180);
+
+/// The last climb, for FindStatus: its progress, when it ended, and its number.
+#[derive(Default)]
+struct FindState {
+    p: Progress,
+    ended: Option<Instant>,
+    run: u64,
+    started: Option<Instant>,
+}
+
+impl FindState {
+    /// A new climb's number, or None when one is running (or, for "auto", one ended a moment ago).
+    fn begin(&mut self, mode: &str, now: Instant) -> Option<u64> {
+        // A climb that has run for STALE_AFTER is taken as stuck; its task is ended by whoever begins the next.
+        if self.p.running && self.started.is_some_and(|t| now - t < STALE_AFTER) {
+            return None;
+        }
+        if matches!(mode, "" | "auto") && self.ended.is_some_and(|t| now - t < AUTO_EVERY) {
+            return None;
+        }
+        self.run += 1;
+        self.started = Some(now);
+        self.p = Progress {
+            running: true,
+            mode: mode.into(),
+            ..Default::default()
+        };
+        Some(self.run)
+    }
+
+    /// Climb `run`'s progress; whether it was taken. Not once the climb ended, nor from a climb before it: a
+    /// running state written after the end would hold every Find after it shut.
+    fn progress(&mut self, run: u64, p: &Progress, now: Instant) -> bool {
+        if run != self.run || !self.p.running {
+            return false;
+        }
+        self.p = p.clone();
+        if !p.running {
+            self.ended = Some(now);
+        }
+        true
+    }
+
+    /// Climb `run` ended (or went away): its last progress, not running.
+    fn finish(&mut self, run: u64, mut p: Progress, now: Instant) {
+        p.running = false;
+        self.progress(run, &p, now);
+    }
+}
+
+/// Ends climb `run` in `last` when dropped, if nothing ended it before.
+struct Ending {
+    last: Arc<std::sync::Mutex<FindState>>,
+    run: u64,
+}
+
+impl Ending {
+    fn new(last: Arc<std::sync::Mutex<FindState>>, run: u64) -> Self {
+        Ending { last, run }
+    }
+}
+
+impl Drop for Ending {
+    fn drop(&mut self) {
+        let mut s = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        let p = s.p.clone();
+        s.finish(self.run, p, Instant::now());
+    }
+}
+
 /// The climb in luchd: one at a time, its last progress kept for FindStatus.
 #[derive(Clone)]
 pub struct Finder {
     ctx: Ctx,
-    last: Arc<Mutex<(Progress, Option<Instant>)>>,
+    /// Written only without an await in between (a std mutex): a progress lands in the order it was made.
+    last: Arc<std::sync::Mutex<FindState>>,
+    /// The running climb's task, ended when a new Find replaces a stuck one.
+    task: Arc<std::sync::Mutex<Option<tokio::task::AbortHandle>>>,
 }
 
 /// Refresh climbs the automatic ladder at most this often; mDNS is refreshed every time anyway.
@@ -303,11 +377,16 @@ impl Finder {
         Finder {
             ctx,
             last: Arc::default(),
+            task: Arc::default(),
         }
     }
 
+    fn state(&self) -> std::sync::MutexGuard<'_, FindState> {
+        self.last.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     pub async fn status(&self) -> String {
-        self.last.lock().await.0.to_json().to_string()
+        self.state().p.to_json().to_string()
     }
 
     /// Starts a climb unless one is running (or, for "auto", one ended a moment ago). `who`: the client that asked
@@ -319,22 +398,23 @@ impl Finder {
         who: Option<String>,
     ) -> Result<(), String> {
         let ladder = Ladder::new(mode)?;
-        {
-            let mut last = self.last.lock().await;
-            if last.0.running {
-                return Ok(());
-            }
-            if matches!(mode, "" | "auto") && last.1.is_some_and(|t| t.elapsed() < AUTO_EVERY) {
-                return Ok(());
-            }
-            last.0 = Progress {
-                running: true,
-                mode: mode.into(),
-                ..Default::default()
-            };
-        }
-        let (me, conn, mode) = (self.clone(), conn.clone(), mode.to_string());
+        let Some(run) = self.state().begin(mode, Instant::now()) else {
+            return Ok(());
+        };
+        // FindProgress in the order the climb made them: one task sends them all.
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+        let c = conn.clone();
         tokio::spawn(async move {
+            while let Some(json) = rx.recv().await {
+                crate::find_progress(&c, &json).await;
+            }
+        });
+        let (me, mode) = (self.clone(), mode.to_string());
+        let conn = conn.clone();
+        let mut task = self.task.lock().unwrap_or_else(|e| e.into_inner());
+        let climbing = tokio::spawn(async move {
+            // Whatever ends this task (a panic, or a new Find that replaced it), the climb is not left running.
+            let _ending = Ending::new(me.last.clone(), run);
             me.prune().await;
             let st = me.ctx.st.clone();
             let found = move || -> Pin<Box<dyn Future<Output = usize> + Send>> {
@@ -342,26 +422,31 @@ impl Finder {
                 Box::pin(async move { st.lock().await.found.len() })
             };
             let (ctx, c) = (me.ctx.clone(), conn.clone());
-            let run =
+            let run_rung =
                 move |r: Rung| -> RungFuture { Box::pin(run_rung(r, ctx.clone(), c.clone())) };
             let last = me.last.clone();
-            let c = conn.clone();
             let report = move |p: &Progress| {
-                let (json, last, c, p) =
-                    (p.to_json().to_string(), last.clone(), c.clone(), p.clone());
+                let json = p.to_json().to_string();
                 eprintln!("[luchd] find: {json}");
-                tokio::spawn(async move {
-                    last.lock().await.0 = p;
-                    crate::find_progress(&c, &json).await;
-                });
+                let taken =
+                    last.lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .progress(run, p, Instant::now());
+                if taken {
+                    let _ = tx.send(json);
+                }
             };
-            let climbing = climb(ladder, &mode, found, run, report);
+            let climbing = climb(ladder, &mode, found, run_rung, report);
             let p = match (who, crate::p2p::scout::get()) {
                 (Some(w), Some(s)) => s.holding(&format!("find {w}"), climbing).await,
                 _ => climbing.await,
             };
-            *me.last.lock().await = (p, Some(Instant::now()));
+            me.state().finish(run, p, Instant::now());
         });
+        // A stuck climb this one replaces is ended.
+        if let Some(old) = task.replace(climbing.abort_handle()) {
+            old.abort();
+        }
         Ok(())
     }
 
@@ -692,6 +777,85 @@ pub(crate) mod tests {
             eprintln!("no IPv6 loopback here: skipped");
         }
         ok
+    }
+
+    fn progress(running: bool, ble: &'static str) -> Progress {
+        Progress {
+            running,
+            mode: "miracast".into(),
+            rungs: vec![(Rung::Ble, ble, String::new())],
+            ..Default::default()
+        }
+    }
+
+    /// The live bug: a progress written late (it was sent off on its own task) landed after the climb's end and
+    /// made it look running for good, so every Find after it did nothing ("already looking").
+    #[test]
+    fn a_late_progress_does_not_bring_back_a_finished_climb() {
+        let t0 = Instant::now();
+        let mut s = FindState::default();
+        let run = s.begin("miracast", t0).unwrap();
+        let stale = progress(true, "waiting");
+        assert!(s.progress(run, &stale, t0));
+        s.finish(run, progress(false, "done"), t0 + Duration::from_secs(20));
+        // The stale write arrives now.
+        assert!(!s.progress(run, &stale, t0 + Duration::from_secs(20)));
+        assert!(!s.p.running);
+        assert_eq!(s.p.to_json()["rungs"][0]["state"], "done");
+        // And the next Find starts.
+        let next = s.begin("miracast", t0 + Duration::from_secs(21)).unwrap();
+        assert!(next > run);
+        // An older climb's progress does not land in the new one.
+        assert!(!s.progress(
+            run,
+            &progress(false, "failed"),
+            t0 + Duration::from_secs(22)
+        ));
+        assert!(s.p.running);
+    }
+
+    /// A climb that went away without its end (its task was cancelled or panicked) does not hold Find shut.
+    #[test]
+    fn a_climb_that_went_away_does_not_hold_find_shut() {
+        let t0 = Instant::now();
+        let last = Arc::new(std::sync::Mutex::new(FindState::default()));
+        let run = last.lock().unwrap().begin("all", t0).unwrap();
+        {
+            let _ending = Ending::new(last.clone(), run);
+            last.lock()
+                .unwrap()
+                .progress(run, &progress(true, "running"), t0);
+            // Dropped here without finish, as when the task is cancelled.
+        }
+        let s = last.lock().unwrap();
+        assert!(!s.p.running);
+        assert_eq!(s.p.to_json()["rungs"][0]["state"], "running");
+        drop(s);
+        assert!(last
+            .lock()
+            .unwrap()
+            .begin("all", t0 + Duration::from_secs(1))
+            .is_some());
+    }
+
+    /// A climb that never ends (a rung that hangs) gives way to a new Find after STALE_AFTER, not before; "auto"
+    /// still waits AUTO_EVERY after a climb that ended.
+    #[test]
+    fn a_hung_climb_gives_way_and_auto_waits_after_an_end() {
+        let t0 = Instant::now();
+        let mut s = FindState::default();
+        let run = s.begin("all", t0).unwrap();
+        assert!(s
+            .begin("all", t0 + STALE_AFTER - Duration::from_secs(1))
+            .is_none());
+        let next = s.begin("all", t0 + STALE_AFTER).unwrap();
+        assert!(!s.progress(run, &progress(true, "running"), t0 + STALE_AFTER));
+        s.finish(next, progress(false, "done"), t0 + STALE_AFTER);
+        let end = t0 + STALE_AFTER;
+        assert!(s
+            .begin("auto", end + AUTO_EVERY - Duration::from_secs(1))
+            .is_none());
+        assert!(s.begin("miracast", end + Duration::from_secs(1)).is_some());
     }
 
     /// A receiver at an IPv6 address answers the probe there (the socket in its family), and is kept as found: a
