@@ -30,6 +30,8 @@ PlasmoidItem {
 
     property var receivers: []
     property string error: ""
+    // "Luch 0.7.4 is out: luchctl update", from the line luchctl list adds when a newer release is out.
+    property string update: ""
     readonly property var mirroringNow: receivers.filter(r => r.mirroring)
 
     toolTipMainText: tr("Luch", "Луч", "Luch")
@@ -58,11 +60,17 @@ PlasmoidItem {
             const rows = []
             const lines = out.split("\n").slice(1)
             for (const l of lines) {
-                if (l.length < 40 || l.indexOf("(no receivers)") === 0) continue
+                // A receiver row has its ID padded to the 39-character column. Anything else is not one: the
+                // "(no receivers)" line, or the update line luchctl adds ("Luch 0.7.4 is out ...: luchctl update"),
+                // which the old length test took for a receiver called "ctl update".
+                const id = l.match(/^(\S{1,38})\s+/)
+                if (!id || id[0].length < 39) continue
                 const parts = l.trim().split(/\s+/)
                 rows.push({ id: l.substr(0, 36), name: l.substr(39, 20).trim(), mirroring: parts[parts.length - 1] === "mirroring" })
             }
             root.receivers = rows
+            const up = out.match(/^Luch (\S+) is out \(this is \S+\)/m)
+            root.update = up ? root.tr("Luch " + up[1] + " is out: luchctl update", "Вышел Луч " + up[1] + ": luchctl update", "Вийшов Luch " + up[1] + ": luchctl update") : ""
         })
     }
     // A show is already running somewhere else: ask before starting another (stop it, or show to both).
@@ -232,7 +240,8 @@ PlasmoidItem {
                     PC3.Label {
                         text: root.notice !== "" ? root.notice
                             : root.mirroringNow.length > 0 ? root.tr("Showing on ", "Идёт показ: ", "Іде показ: ") + root.mirroringNow[0].name
-                                                           : root.tr("Where to show the screen", "Куда показывать экран", "Куди показувати екран")
+                            : root.update !== "" ? root.update
+                                                 : root.tr("Where to show the screen", "Куда показывать экран", "Куди показувати екран")
                         color: root.notice !== "" ? Kirigami.Theme.negativeTextColor : Kirigami.Theme.textColor
                         opacity: root.notice !== "" ? 1 : 0.7
                         Layout.fillWidth: true
