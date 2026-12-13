@@ -66,6 +66,35 @@ from your copy as it is at the moment you give the password (install.sh, an upda
 only from a plain file of yours (not a link), only into one of those two folders, so give the password only to a Luch
 you installed yourself.
 
+## NixOS
+
+`flake.nix` builds the sender (`luch`), its desktop integrations and the receiver, and has a NixOS module:
+
+```nix
+{
+  inputs.luch.url = "github:Luch-stream/luch-linux";
+
+  imports = [ inputs.luch.nixosModules.default ];
+  services.luch = {
+    enable = true;
+    # users = [ "alice" ];          # add to video and render (KMS, VA-API)
+    # receive.enable = true;        # the receiver, off until asked for
+  };
+}
+```
+
+`nix build .#luch` builds the package in a checkout, `nix build github:Luch-stream/luch-linux` builds it from the
+repository, and `nix develop --no-pure-eval` gives `cargo` the libraries and GStreamer plugins of `docs/building.md`
+above. The shell is a [devenv](https://devenv.sh/) environment with Rust from
+[rust-overlay](https://github.com/oxalica/rust-overlay); `direnv allow` loads it automatically in a checkout.
+
+The module installs `security.wrappers.luch-kms` with `cap_sys_admin+ep` for the fast mode, `luchd` as a user service
+(`luch-recv` too when `receive.enable`), Avahi with publishing on, the ports Luch listens on (47800-47803/tcp,
+47810/tcp, 47802-47803/udp), the `/dev/uinput` rule for a receiver's pen and gamepads, and the Wi-Fi Direct D-Bus
+policy. `fastMode = false` leaves the portal modes only; `wifiDirect = false` skips the wpa_supplicant policy;
+`openFirewall = false` keeps the ports closed. A Nix package updates with `nixos-rebuild`, so the service runs with
+`LUCH_UPDATE_CHECK=off` instead of downloading releases of its own.
+
 ## For packagers
 
 Luch builds as one source package with parts no desktop needs to share:

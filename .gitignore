@@ -1,4 +1,7 @@
 target/
+.devenv/
+.direnv/
+!.envrc
 /vendor/
 /.cargo/
 /.gear/
