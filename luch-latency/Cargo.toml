@@ -1,6 +1,6 @@
 [package]
 name = "luch-latency"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Photon-to-photon latency lab: the test pattern, and the analyser of a camera's video of both screens"

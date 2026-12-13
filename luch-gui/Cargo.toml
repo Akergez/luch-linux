@@ -1,6 +1,6 @@
 [package]
 name = "luch-gui"
-version = "0.7.5"
+version = "0.7.6"
 edition = "2021"
 license = "GPL-3.0-or-later"
 # What eframe 0.38 asks for.

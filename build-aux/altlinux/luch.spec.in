@@ -191,6 +191,11 @@ udevadm trigger --name-match=uinput 2>/dev/null || :
 %_libdir/phosh/plugins/luch-quick-setting.plugin
 
 %changelog
+* Sun Dec 13 2026 Anton Palgunov <toxblh@gmail.com> 0.7.6-alt0.1
+- New version 0.7.6: "Report a problem" has one Send button that takes
+  everything at once and says thanks with the report number; reports are
+  kept and sent later without a network; the ALS build sends reports again.
+
 * Sun Dec 13 2026 Anton Palgunov <toxblh@gmail.com> 0.7.5-alt0.1
 - New version 0.7.5: a search no longer gets stuck after the automatic one
   (every later Find did nothing); a Miracast sink that offers 720p or 1080p
