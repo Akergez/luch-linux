@@ -144,6 +144,7 @@ impl Opened {
         crate::mirror::Sink {
             media: self.sender.clone(),
             profile: self.profile(),
+            fps: self.neg.video.mode.fps,
         }
     }
 }

@@ -38,9 +38,13 @@ takes that way alone.
    - M1 OPTIONS with `Require: org.wfa.wfd1.0`; the sink's M2 is answered.
    - M3 GET_PARAMETER asks for the R1 names plus `wfd2_video_formats`, `wfd2_audio_codecs` and
      `microsoft_latency_management_capability`. A sink that refuses that (451) is asked again with the R1 names only.
-   - The choice (`proto::choose`): progressive at our 60 fps, the most pixels up to 1080p (4K when this computer
-     encodes HEVC and the sink offers it in `wfd2_video_formats`), within the level the sink names. H.264 before
-     H.265 for the same picture; CHP when a tuple offers it alone, CBP otherwise.
+   - The choice (`proto::choose`): progressive, the most pixels up to 1080p (4K when this computer encodes HEVC and
+     the sink offers it in `wfd2_video_formats`), within the level the sink names. At our 60 fps when that gives
+     720p or more (1280x720 pixels); otherwise the most pixels at any rate from 30 to 60, the higher rate first for
+     the same picture. So 720p60 is taken over 1080p30 (a sink buffers frames, not time: half the frames is twice
+     the delay), but a sink offering 1080p30 and 720p30 with only the mandatory 640x480 at 60 gets 1080p30; 24 and
+     25 fps modes are never taken. The capture and the encoder then run at the mode's rate. H.264 before H.265 for
+     the same picture; CHP when a tuple offers it alone, CBP otherwise.
    - M4 SET_PARAMETER:
      - video: one tuple with one mode bit, as R1 or R2, whichever the mode came from;
      - audio: LPCM 48 kHz stereo when the sink plays LPCM, else `AAC 00000001 00` with no sound sent;
@@ -102,7 +106,7 @@ anything else.
 | Video | PID 0x1011, stream type 0x1B (H.264) or 0x24 (H.265). AVC video descriptor (profile, level) and the AVC timing and HRD descriptor (0x2A) that Annex D requires. One PES per access unit, an access unit delimiter first, PTS only |
 | LPCM | PID 0x1100, stream type 0x83, PES `private_stream_1` (0xBD) with 2 stuffing bytes, then WFD's 4-byte header `A0 06 00 11` and 10 ms of S16 big-endian stereo at 48 kHz (1920 bytes). PTS 900 apart, counted from the samples. PMT descriptor 0x83 |
 | RTP | payload type 33, 7 TS packets per datagram, one SSRC, sequence without gaps |
-| Rate | a constant 60 pictures a second: the capture repeats the last frame on a still screen, and a faster screen (120, 144 Hz) is paced down to 60 before encoding (`mirror::Pacer`, luch-kms `--max-fps`). Padded with null packets up to 4 Mb/s |
+| Rate | a constant rate, the mode's (60, or 30 or 50 as above): the capture repeats the last frame on a still screen, and a faster screen (120, 144 Hz) is paced down to it before encoding (`mirror::Pacer`, luch-kms `--max-fps`). Padded with null packets up to 4 Mb/s |
 | AAC (hook) | for a sink without LPCM: stream type 0x0F on PID 0x1100, one ADTS frame per PES on stream 0xC0. `send::Sender::aac` takes the frames; no AAC encoder is wired in yet |
 
 Clock: the PCR is the computer's monotonic clock. A picture's PTS is its capture time on that clock plus a lead of
@@ -126,7 +130,8 @@ Built into the session, for every sink:
 - M4 always names an audio codec and `wfd_content_protection` (Samsung refuses an M4 without them).
 - M16 carries `;timeout=30` (Samsung answers 454 without it). A refused M16 (LG) stops the keep-alives but not the
   stream.
-- Constant 60 fps: Samsung buffers frames, not time, and tears down after ~25 s without pictures.
+- A constant rate (60 fps, or the mode's): Samsung buffers frames, not time, and tears down after ~25 s without
+  pictures.
 - An M3 refused for its R2 names is asked again with R1 names only.
 
 ## Latency knobs
@@ -135,7 +140,8 @@ Built into the session, for every sink:
   network jitter, it shows pictures late or drops them.
 - `LUCH_WFD_FLOOR_KBPS` (default 4000): the constant TS rate kept with null packets. Some sinks size their buffer
   from the rate; 0 turns it off.
-- Mode: 60 fps modes only; 1080p unless HEVC and a 4K sink.
+- Mode: 60 fps from 720p up, a lower rate (30 to 50) only for a bigger picture than 60 gives; 1080p unless HEVC and a
+  4K sink.
 - The sink's own mode: `wfd_sec_low_latency_mode` (Samsung), `microsoft_latency_management_capability: low`.
   `Stats` shows which one is in use as `latency_mode`.
 
@@ -200,6 +206,8 @@ for both ways.
   - LG OLED55C21LA (fluxcast's test): its R1 formats top out at 1366x768p60, its R2 ones give 1080p60;
   - Roku (rokast's test): two profile bits in one tuple, so CBP;
   - MS-WFDPE's example: 640x480p60, `microsoft-latency`;
+  - XGIMI MoGo 4 (seen live): 1080p30 and 720p30, at 60 only 640x480, so 1080p30 CBP 4.0; and the rule's edges
+    (720p60 over 1080p30, 50 over 30, never 24/25 or interlaced);
   - an R2 sink with H.265 at 4K60;
   - the WFD spec's example, and broken answers.
 - `fake_sink.rs` is a sink as strict as a TV:

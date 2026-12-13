@@ -4,7 +4,8 @@
 //! One clock times everything: the PCR is this process' monotonic clock, and each frame's capture time is put on it
 //! once, at the first frame, so the PTS of picture and sound and the PCR all move together. A sink that honours PTS
 //! shows a frame `lead` after its PCR; most sinks show pictures as they come and buffer a few frames, which is why the
-//! session keeps 60 frames a second coming (mirror.rs repeats the last one on a still screen).
+//! session keeps its mode's frames a second (60, or 30 for a sink that offers more pixels at 30) coming (mirror.rs
+//! repeats the last one on a still screen).
 //!
 //! The sender lives as long as the RTSP session: a capture started again behind it keeps the SSRC, the sequence
 //! numbers and the continuity counters, so the sink sees one stream (Samsung ends a session whose stream starts over).

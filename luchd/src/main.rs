@@ -6736,6 +6736,7 @@ async fn start_live_sound(
         sink: Some(mirror::Sink {
             media: stream.clone(),
             profile: None,
+            fps: mirror::FPS,
         }),
         kbps: 0,
         audio: Some(json!({"codec": limits::PCM, "rate": 48000, "channels": 2,

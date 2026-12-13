@@ -72,6 +72,8 @@ pub struct Sink {
     /// The H.264 profile the sink was promised, by FFmpeg's name ("constrained_baseline", "high"); None for the
     /// encoder's own.
     pub profile: Option<&'static str>,
+    /// Pictures a second, as its mode says.
+    pub fps: u32,
 }
 
 /// How a session's pictures are made: by both of its captures, the portal's encoder and luch-kms.
@@ -83,19 +85,21 @@ struct Picture {
     kbps: u32,
     /// The H.264 profile, by FFmpeg's name; None for the encoder's own.
     profile: Option<&'static str>,
-    /// A frame every 1/FPS s even on a still screen (a sink), not every 2/FPS s.
+    /// A frame every 1/fps s even on a still screen (a sink), not every 2/fps s.
     steady: bool,
+    /// Pictures a second: FPS, or a sink's mode's rate (a sink offering 1080p30 but 640x480 at 60 gets 30).
+    fps: u32,
     /// The portal's path: how it encodes (luch-kms encodes by itself).
     encoding: Encoding,
 }
 
 /// How often a picture goes out on a still screen (ms): at half the rate for a Luch receiver; at the full rate for a
 /// sink, which buffers a number of frames rather than a time, so fewer frames would mean more delay.
-fn keepalive_ms(steady: bool) -> u32 {
+fn keepalive_ms(steady: bool, fps: u32) -> u32 {
     if steady {
-        1000 / FPS
+        1000 / fps
     } else {
-        2000 / FPS
+        2000 / fps
     }
 }
 
@@ -3263,7 +3267,7 @@ fn pipeline(
     let on_gpu = pic.encoding == Encoding::Va;
     // The CPU takes the frames in memory only.
     let in_memory = in_memory || !on_gpu;
-    let keepalive = keepalive_ms(steady); // the last frame again while the screen is still
+    let keepalive = keepalive_ms(steady, pic.fps); // the last frame again while the screen is still
 
     // Newer gst-plugins-bad dropped vapostproc's `scale-method`; only pass it where it exists.
     let has_scale = gst::ElementFactory::make("vapostproc")
@@ -3472,7 +3476,7 @@ fn cpu_chain(size: Size, pic: Picture) -> String {
 /// units. A sink's steady pace is kept before it (videorate): an encoded frame cannot be dropped after it.
 fn gst_encoder(e: &str, pic: Picture) -> String {
     let pace = if pic.steady {
-        format!("! videorate drop-only=true max-rate={FPS} ")
+        format!("! videorate drop-only=true max-rate={} ", pic.fps)
     } else {
         String::new()
     };
@@ -3486,7 +3490,7 @@ fn gst_encoder(e: &str, pic: Picture) -> String {
             "x264enc name=venc tune=zerolatency speed-preset=ultrafast bframes=0 key-int-max=32767 \
              bitrate={} vbv-buf-capacity={} byte-stream=true option-string=\"repeat-headers=1:scenecut=0\"",
             pic.kbps,
-            (1000 / FPS).max(1)
+            (1000 / pic.fps).max(1)
         ),
     };
     let profile = match pic.profile {
@@ -4040,7 +4044,7 @@ fn wire(
     let warned = AtomicBool::new(false);
     let dbg = Mutex::new((0f64, 0f64, 0u32));
     // A sink's pictures at its mode's rate whatever the screen's (the portal may hand out 144 a second).
-    let pacer = pic.steady.then(|| Mutex::new(Pacer::new(FPS)));
+    let pacer = pic.steady.then(|| Mutex::new(Pacer::new(pic.fps)));
     let t0 = std::time::Instant::now();
     let asink = p
         .by_name("a")
@@ -4156,7 +4160,7 @@ fn wire(
                             pic.encoding.name(codec),
                             size.width,
                             size.height,
-                            FPS,
+                            pic.fps,
                             pic.kbps,
                             pic.profile,
                         ) {
@@ -4719,9 +4723,10 @@ pub fn encoders(kms: bool) -> Vec<&'static str> {
 /// luch-kms' options for a show's picture (`--size … --codec …`), as a child's arguments or a socket's line.
 fn kms_options(pic: &Picture) -> String {
     let mut opts = format!(
-        "--size {}x{} --fps {FPS} --kbps {} --codec {}",
+        "--size {}x{} --fps {} --kbps {} --codec {}",
         pic.size.width,
         pic.size.height,
+        pic.fps,
         pic.kbps,
         kms_codec(pic.codec)
     );
@@ -4729,7 +4734,11 @@ fn kms_options(pic: &Picture) -> String {
         opts += &format!(" --profile {p}");
     }
     if pic.steady {
-        opts += &format!(" --keepalive-ms {} --max-fps {FPS}", keepalive_ms(true));
+        opts += &format!(
+            " --keepalive-ms {} --max-fps {}",
+            keepalive_ms(true, pic.fps),
+            pic.fps
+        );
     }
     // Only for the CPU's rung: an older `luch-kms --serve` refuses what it does not know.
     if pic.encoding != Encoding::Va {
@@ -5730,6 +5739,7 @@ pub async fn run(
                     kbps,
                     profile: t.sink.as_ref().and_then(|s| s.profile),
                     steady: t.sink.is_some(),
+                    fps: t.sink.as_ref().map_or(FPS, |s| s.fps),
                     encoding,
                 };
                 luch_proto::crash::set_tag("codec", codec);
@@ -7412,6 +7422,7 @@ mod tests {
                     kbps: 1000,
                     profile: None,
                     steady: false,
+                    fps: FPS,
                     encoding: Encoding::Va,
                 },
             )
@@ -7611,6 +7622,7 @@ mod tests {
                 kbps: 2000,
                 profile: None,
                 steady: false,
+                fps: FPS,
                 encoding,
             };
             let desc = format!(
@@ -7695,6 +7707,7 @@ mod tests {
                 kbps: 2000,
                 profile: None,
                 steady: false,
+                fps: FPS,
                 encoding,
             };
             let desc = format!(
@@ -8694,6 +8707,7 @@ mod tests {
                 kbps: kbps_for(1920, 1080),
                 profile: None,
                 steady: false,
+                fps: FPS,
                 encoding: Encoding::Va,
             },
             false,
@@ -9372,6 +9386,7 @@ mod tests {
             kbps: 20_000,
             profile: None,
             steady: false,
+            fps: FPS,
             encoding,
         };
         let gpu = kms_options(&pic(AV1, Encoding::Va));
@@ -9385,6 +9400,41 @@ mod tests {
             cpu.contains("--codec h264") && cpu.ends_with("--encode cpu"),
             "{cpu}"
         );
+    }
+
+    /// A sink whose mode is at 30 a second gets 30 pictures a second from both captures, a still screen included;
+    /// a Luch receiver gets FPS.
+    #[test]
+    fn a_sinks_mode_rate_paces_both_captures() {
+        let pic = |steady, fps| Picture {
+            codec: luch_proto::session::AVC,
+            size: Size {
+                width: 1920,
+                height: 1080,
+            },
+            kbps: 20_000,
+            profile: None,
+            steady,
+            fps,
+            encoding: Encoding::Va,
+        };
+        let kms = kms_options(&pic(true, 30));
+        assert!(kms.starts_with("--size 1920x1080 --fps 30 "), "{kms}");
+        assert!(kms.contains("--keepalive-ms 33 --max-fps 30"), "{kms}");
+        let kms = kms_options(&pic(true, 60));
+        assert!(
+            kms.contains("--fps 60 ") && kms.contains("--keepalive-ms 16 --max-fps 60"),
+            "{kms}"
+        );
+        let gst = gst_encoder("x264enc", pic(true, 30));
+        assert!(
+            gst.starts_with("! videorate drop-only=true max-rate=30 "),
+            "{gst}"
+        );
+        assert!(gst.contains("vbv-buf-capacity=33 "), "{gst}");
+        assert!(!gst_encoder("x264enc", pic(false, FPS)).contains("videorate"));
+        assert_eq!(keepalive_ms(true, 30), 33);
+        assert_eq!(keepalive_ms(false, FPS), 2000 / FPS);
     }
 
     #[tokio::test]
@@ -9416,6 +9466,7 @@ mod tests {
                 kbps: kbps_for(1920, 1080),
                 profile: None,
                 steady: false,
+                fps: FPS,
                 encoding: Encoding::Va,
             },
             false,
@@ -10337,6 +10388,7 @@ mod x11_show {
                 sink: Some(Sink {
                     media: frames.clone(),
                     profile: None,
+                    fps: FPS,
                 }),
                 kbps: 0,
                 audio: None,

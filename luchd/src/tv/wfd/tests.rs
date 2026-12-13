@@ -216,6 +216,58 @@ fn microsofts_example_gets_the_one_mode_it_has_and_low_latency() {
     assert!(!q.keepalive);
 }
 
+/// An XGIMI MoGo 4's M3 (seen live, over Wi-Fi Direct): 1080p30 and 720p30, and at 60 only the mandatory 640x480.
+pub(crate) const XGIMI_MOGO4: &[(&str, &str)] = &[(
+    "wfd_video_formats",
+    "00 00 03 10 000000a1 00000000 00000000 00 0000 0000 00 none none",
+)];
+
+#[test]
+fn a_sink_with_only_480p_at_60_gets_its_1080p30() {
+    let c = choose(XGIMI_MOGO4, &h264_only()).unwrap();
+    assert_eq!(
+        (c.mode.to_string(), c.profile, c.level),
+        ("1920x1080p30".into(), CBP, 40)
+    );
+    assert_eq!(
+        c.m4(),
+        "00 00 01 04 00000080 00000000 00000000 00 0000 0000 00 none none"
+    );
+    // At most 720p sent: 720p30 over 640x480p60.
+    let small = Ours {
+        max: (1280, 720),
+        ..h264_only()
+    };
+    assert_eq!(
+        choose(XGIMI_MOGO4, &small).unwrap().mode.to_string(),
+        "1280x720p30"
+    );
+}
+
+#[test]
+fn sixty_frames_win_from_720p_up_and_a_lower_rate_only_below_it() {
+    let at =
+        |cea: u32| format!("00 00 01 10 {cea:08x} 00000000 00000000 00 0000 0000 00 none none");
+    let mode = |cea: u32| {
+        let f = at(cea);
+        choose(&[("wfd_video_formats", f.as_str())], &h264_only())
+            .unwrap()
+            .mode
+            .to_string()
+    };
+    // 720p60 against 1080p30: 60 (a sink buffers frames, so half the frames is twice the delay).
+    assert_eq!(mode(1 | 1 << 6 | 1 << 7), "1280x720p60");
+    // 1080p60 against everything: 1080p60.
+    assert_eq!(mode(0x1ff), "1920x1080p60");
+    // 480p60 and 720p50: 720p50; with 1080p50 too, 1080p50; 50 is taken over 30 for the same picture.
+    assert_eq!(mode(1 | 1 << 11), "1280x720p50");
+    assert_eq!(mode(1 | 1 << 7 | 1 << 13), "1920x1080p50");
+    // Below 30 a second is never taken: 1080p24 and 1080p25 lose to 640x480p60.
+    assert_eq!(mode(1 | 1 << 12 | 1 << 16), "640x480p60");
+    // Interlaced is never taken: 1080i60 loses to 640x480p60.
+    assert_eq!(mode(1 | 1 << 9), "640x480p60");
+}
+
 #[test]
 fn a_4k_sink_with_h265_in_r2_gets_4k60_in_h265_only_when_we_encode_it() {
     // An R2 sink offering H.265 Main at level 5.1 with 3840x2160p60, and H.264 CBP 4.2 at 1080p60.

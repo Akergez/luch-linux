@@ -576,7 +576,7 @@ impl Format {
 pub struct Ours {
     pub codecs: Vec<Codec>,
     pub max: (u32, u32),
-    /// The capture's frame rate: only modes at it are taken (a 30 Hz mode would get twice its frames).
+    /// The capture's frame rate: modes at it come first (`choose`); a lower one chosen is captured at its own rate.
     pub fps: u32,
     /// Prefer CBP even where the sink takes CHP (a quirk of the sink, or of this GPU).
     pub baseline_only: bool,
@@ -623,10 +623,34 @@ impl Choice {
     }
 }
 
-/// The best format both sides have: progressive, at our frame rate (60: a sink buffers frames, not time, so more
-/// frames is less delay), the most pixels up to `ours.max`; H.265 only where it gives a bigger picture than H.264
-/// does (the 4K sinks), CHP before CBP for the same picture.
+/// Below this many pixels at our frame rate, a lower rate's bigger picture is taken instead: 1280x720.
+pub const SMALL_AT_OUR_RATE: u64 = 1280 * 720;
+
+/// The lowest frame rate taken (24 and 25 a second judder on a screen).
+pub const MIN_FPS: u32 = 30;
+
+/// The best format both sides have, progressive and up to `ours.max`: the most pixels at our frame rate (60: a sink
+/// buffers frames, not time, so more frames is less delay) when that is 720p or more; otherwise the most pixels at
+/// any rate from 30 up to ours, the higher rate first for the same picture (a sink that offers 1080p30 but at 60 only
+/// the mandatory 640x480 gets 1080p30; 720p60 is still taken over 1080p30). H.265 only where it gives a bigger
+/// picture than H.264 does (the 4K sinks), CHP before CBP for the same picture.
 pub fn choose(r1: Option<&VideoFormats>, r2: Option<&VideoFormats>, ours: &Ours) -> Option<Choice> {
+    let at_our_rate = choose_at(r1, r2, ours, |fps| fps == ours.fps);
+    let pixels = |c: &Choice| c.mode.width as u64 * c.mode.height as u64;
+    match at_our_rate {
+        Some(c) if pixels(&c) >= SMALL_AT_OUR_RATE => Some(c),
+        small => choose_at(r1, r2, ours, |fps| (MIN_FPS..=ours.fps).contains(&fps)).or(small),
+    }
+}
+
+/// `choose` among the modes whose rate `rate_ok` takes: the most pixels, then the higher rate, then the codec and
+/// profile.
+fn choose_at(
+    r1: Option<&VideoFormats>,
+    r2: Option<&VideoFormats>,
+    ours: &Ours,
+    rate_ok: impl Fn(u32) -> bool,
+) -> Option<Choice> {
     let mut best: Option<(u64, u32, u8, Choice)> = None;
     for vf in [r1, r2].into_iter().flatten() {
         for f in &vf.formats {
@@ -647,7 +671,7 @@ pub fn choose(r1: Option<&VideoFormats>, r2: Option<&VideoFormats>, ours: &Ours)
             };
             for mode in f.modes() {
                 if mode.interlaced
-                    || mode.fps != ours.fps
+                    || !rate_ok(mode.fps)
                     || mode.width > ours.max.0
                     || mode.height > ours.max.1
                 {
