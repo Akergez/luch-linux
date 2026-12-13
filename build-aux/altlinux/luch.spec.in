@@ -187,6 +187,12 @@ udevadm trigger --name-match=uinput 2>/dev/null || :
 %_libdir/phosh/plugins/luch-quick-setting.plugin
 
 %changelog
+* Sun Dec 13 2026 Anton Palgunov <toxblh@gmail.com> 0.7.5-alt0.1
+- New version 0.7.5: a search no longer gets stuck after the automatic one
+  (every later Find did nothing); a Miracast sink that offers 720p or 1080p
+  only at 30 fps gets that instead of 640x480; a still screen is sent at the
+  mode's full rate (1080p60 ran at 48 fps).
+
 * Sat Dec 12 2026 Anton Palgunov <toxblh@gmail.com> 0.7.4-alt0.1
 - New version 0.7.4: AirPlay pairing with LG's AirPlay SDK (a wrong M6
   signature is a warning, as pyatv); each pairing failure names its step;
