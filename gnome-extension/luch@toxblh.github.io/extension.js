@@ -705,8 +705,11 @@ let reportDialog = null;
 
 /** Closes the report's dialog, if one is open; `gone`: the extension goes, and tells nothing of it after. */
 function closeReport(gone = false) {
-    if (reportDialog)
+    if (reportDialog) {
+        // ModalDialog says 'closed' only after its fade-out: what comes meanwhile is a notification already.
+        reportDialog.luchClosed = true;
         reportDialog.luchGone = gone;
+    }
     reportDialog?.close();
     reportDialog = null;
 }
@@ -719,10 +722,10 @@ function closeReport(gone = false) {
 function reportDone(line, actions) {
     closeReport();
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
-    let closed = false;
+    dialog.luchClosed = false;
     reportDialog = dialog;
     dialog.connect('closed', () => {
-        closed = true;
+        dialog.luchClosed = true;
         if (reportDialog === dialog)
             reportDialog = null;
     });
@@ -734,13 +737,16 @@ function reportDone(line, actions) {
     dialog.contentLayout.add_child(box);
     const buttons = list => dialog.setButtons([
         ...list.map(([label, fn]) => ({label, action: fn})),
-        {label: T.close, action: () => dialog.close(), key: Clutter.KEY_Escape, default: true},
+        {label: T.close, action: () => {
+            dialog.luchClosed = true;
+            dialog.close();
+        }, key: Clutter.KEY_Escape, default: true},
     ]);
     buttons(actions);
     dialog.open();
     return {
         say(text, list) {
-            if (closed) {
+            if (dialog.luchClosed) {
                 if (!dialog.luchGone)
                     Main.notify(T.reportTitle, text);
                 return;

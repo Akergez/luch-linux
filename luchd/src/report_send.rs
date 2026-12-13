@@ -545,20 +545,22 @@ pub async fn send_with(
     pause: &Pause,
 ) -> Result<Value, String> {
     let id = uuid::Uuid::new_v4().simple().to_string();
-    send_once(http, dsn, path, pause, &id)
+    send_once(http, dsn, path, pause, &id, false)
         .await
         .map_err(|f| f.why)
 }
 
 /// One send of the report at `path` as event `id`: the same id each time it is tried again, so that a retry is the
 /// same event (GlitchTip takes an id it has once) and its files go to it (luch-files says 409 to one it has). JSON as
-/// [`send`], and `later` (true) when a file did not go but may go on a retry.
+/// [`send`], and `later` (true) when a file did not go but may go on a retry. `posted`: the event is in already, from
+/// an earlier try; only its files that do not fit in it go now.
 async fn send_once(
     http: &reqwest::Client,
     dsn: &Dsn,
     path: &Path,
     pause: &Pause,
     id: &str,
+    posted: bool,
 ) -> Result<Value, Failed> {
     let m = made(path).ok_or_else(|| {
         Failed::no(format!(
@@ -638,12 +640,14 @@ async fn send_once(
     let mut ev = event(&m, &id, now, b64);
     files::describe(&mut ev, &m.report, &inline, &uploads);
     let ev = ev.to_string();
-    post(
-        http,
-        dsn,
-        envelope(&header, &[(json!({"type": "event"}), ev.as_bytes())]),
-    )
-    .await?;
+    if !posted {
+        post(
+            http,
+            dsn,
+            envelope(&header, &[(json!({"type": "event"}), ev.as_bytes())]),
+        )
+        .await?;
+    }
     // The event is in: the report is sent, whatever the uploads do.
     let mut stop: Option<String> = None;
     let mut no_check = false;
@@ -721,6 +725,8 @@ fn unix(t: SystemTime) -> u64 {
 struct Note {
     since: u64,
     event: String,
+    /// The event is in: a try owes only the files that did not go (no event POSTed twice).
+    posted: bool,
 }
 
 /// The outbox's reports luchd looks after, by path, and those it has a task trying for (one each).
@@ -734,7 +740,8 @@ fn note_of(zip: &Path) -> Option<Note> {
 impl Made {
     fn to_json(&self, note: &Note) -> Value {
         json!({
-            "v": 1, "since": note.since, "event_id": note.event, "file": self.file, "what": self.what,
+            "v": 1, "since": note.since, "event_id": note.event, "event_in": note.posted, "file": self.file,
+            "what": self.what,
             "texts": self.texts, "app": self.app, "os": self.os, "kernel": self.kernel, "machine": self.machine,
             "models": self.models, "codec": self.codec, "report": self.report,
             "attached": self.attached.iter().map(|a| json!({
@@ -774,6 +781,7 @@ impl Made {
         let note = Note {
             since: v["since"].as_u64()?,
             event: s("event_id").filter(|e| luch_proto::report_files::is_report_id(e))?,
+            posted: v["event_in"] == true,
         };
         Some((
             Made {
@@ -863,6 +871,7 @@ fn watch_in(http: &reqwest::Client, dsn: &Dsn, zip: &Path, pause: Pause, outbox:
     let note = Note {
         since: unix(SystemTime::now()),
         event: new_report_id(),
+        posted: false,
     };
     hold(zip, &m, note);
     try_later(http, dsn, zip, &pause);
@@ -887,11 +896,15 @@ async fn send_or_keep_in(
     let note = note_of(path).unwrap_or_else(|| Note {
         since: unix(SystemTime::now()),
         event: new_report_id(),
+        posted: false,
     });
-    let wait = |why: &str| {
+    // `posted`: the event went in on this try.
+    let wait = |why: &str, posted: bool| {
         let Some(m) = made(path) else { return };
-        if note_of(path).is_none() {
-            hold(path, &m, note.clone());
+        let mut n = note_of(path).unwrap_or_else(|| note.clone());
+        n.posted |= posted;
+        if note_of(path).as_ref() != Some(&n) {
+            hold(path, &m, n);
         }
         eprintln!(
             "[luchd] report {} not all in now ({why}): it goes by itself",
@@ -899,9 +912,9 @@ async fn send_or_keep_in(
         );
         try_later(http, dsn, path, &pause);
     };
-    match send_once(http, dsn, path, &pause, &note.event).await {
+    match send_once(http, dsn, path, &pause, &note.event, note.posted).await {
         Ok(v) if ours && v["later"] == true => {
-            wait("a file did not go");
+            wait("a file did not go", true);
             Ok(v)
         }
         Ok(v) => {
@@ -910,9 +923,14 @@ async fn send_or_keep_in(
             }
             Ok(v)
         }
+        // luchd's own try of it is under way: the report waits and goes, as far as the person is concerned.
+        Err(f) if f.busy && ours && note_of(path).is_some() => {
+            let report = made(path).map(|m| m.report).unwrap_or_default();
+            Ok(json!({"queued": true, "why": f.why, "number": number(&report), "report": report}))
+        }
         Err(f) if f.busy => Err(f.why),
         Err(f) if f.retry && ours => {
-            wait(&f.why);
+            wait(&f.why, false);
             let report = made(path).map(|m| m.report).unwrap_or_default();
             Ok(json!({"queued": true, "why": f.why, "number": number(&report), "report": report}))
         }
@@ -930,30 +948,50 @@ async fn send_or_keep_in(
 async fn keep_trying(http: reqwest::Client, dsn: Dsn, zip: PathBuf, pause: Pause) {
     let mut wait = RETRY_FIRST;
     loop {
+        if note_of(&zip).is_none() {
+            // Done with: the task goes, unless the report waits again meanwhile (decided under TRYING's lock, which
+            // try_later takes, so that a report waiting again always has its task).
+            let mut t = TRYING.lock().unwrap();
+            if note_of(&zip).is_none() {
+                if let Some(t) = t.as_mut() {
+                    t.remove(&zip);
+                }
+                return;
+            }
+        }
         pause(wait).await;
-        let Some(note) = note_of(&zip) else { break };
+        let Some(note) = note_of(&zip) else { continue };
         let young = unix(SystemTime::now()).saturating_sub(note.since) < KEEP_TRYING;
-        match send_once(&http, &dsn, &zip, &pause, &note.event).await {
+        match send_once(&http, &dsn, &zip, &pause, &note.event, note.posted).await {
             Ok(v) if v["later"] != true || !young => {
                 eprintln!(
                     "[luchd] report {} delivered",
                     v["number"].as_str().unwrap_or("?")
                 );
                 forget(&zip);
-                break;
             }
-            Ok(_) => wait = (wait * 2).min(RETRY_MAX),
+            Ok(_) => {
+                if !note.posted {
+                    if let Some(m) = made(&zip) {
+                        hold(
+                            &zip,
+                            &m,
+                            Note {
+                                posted: true,
+                                ..note
+                            },
+                        );
+                    }
+                }
+                wait = (wait * 2).min(RETRY_MAX);
+            }
             Err(f) if f.busy => {}
             Err(f) if f.retry && young => wait = (wait * 2).min(RETRY_MAX),
             Err(f) => {
                 eprintln!("[luchd] report {} given up: {}", zip.display(), f.why);
                 forget(&zip);
-                break;
             }
         }
-    }
-    if let Some(t) = TRYING.lock().unwrap().as_mut() {
-        t.remove(&zip);
     }
 }
 
@@ -974,7 +1012,10 @@ fn resume_in(http: &reqwest::Client, dsn: &Dsn, outbox: Option<&Path>, pause: Pa
     let names: Vec<PathBuf> = rd.flatten().map(|e| e.path()).collect();
     for p in &names {
         let name = p.to_string_lossy();
-        if name.ends_with(".zip.json") {
+        if name.ends_with(".zip.json.part") {
+            // A note luchd stopped writing.
+            let _ = std::fs::remove_file(p);
+        } else if name.ends_with(".zip.json") {
             let zip = p.with_extension("");
             if !zip.is_file() {
                 let _ = std::fs::remove_file(p);
@@ -1602,12 +1643,33 @@ pub(crate) mod tests {
             "a send under way is not a refusal"
         );
         assert_eq!(note_of(&path).unwrap().since, since);
+        // The person's SendReport meanwhile: the report waits and goes, not an error.
+        let r = send_or_keep_in(&http, &dsn, &path, short(), Some(&outbox))
+            .await
+            .unwrap();
+        assert_eq!(r["queued"], true);
         drop(busy);
         got.recv().await.expect("sent once the other send is over");
         gone(&path).await;
         tokio::time::sleep(Duration::from_millis(30)).await;
         assert!(got.try_recv().is_err(), "one task, one event");
         let _ = std::fs::remove_dir_all(outbox);
+    }
+
+    #[tokio::test]
+    async fn an_event_that_is_in_is_not_posted_again() {
+        let (dir, path) = made_with(&[]);
+        let (port, mut got) = fake_server(vec![(500, "{}")]).await;
+        let dsn = Dsn::parse(&format!("http://k@127.0.0.1:{port}/3")).unwrap();
+        let r = send_once(&reqwest::Client::new(), &dsn, &path, &sleep(), REPORT, true)
+            .await
+            .unwrap();
+        assert_eq!(r["event_id"], REPORT);
+        assert!(
+            got.try_recv().is_err(),
+            "nothing POSTed: the zip went in the event already"
+        );
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[tokio::test]
@@ -1648,10 +1710,12 @@ pub(crate) mod tests {
         assert_eq!(r["number"], number(REPORT), "the report is in");
         assert_eq!(r["later"], true);
         assert!(path.exists(), "the zip stays for the file to go");
-        assert_eq!(
-            note_of(&path).unwrap().event,
-            r["event_id"].as_str().unwrap()
-        );
+        let note = note_of(&path).unwrap();
+        assert_eq!(note.event, r["event_id"].as_str().unwrap());
+        assert!(note.posted, "the event is in: not POSTed again");
+        let on_disk: Value =
+            serde_json::from_str(&std::fs::read_to_string(waiting(&path)).unwrap()).unwrap();
+        assert_eq!(on_disk["event_in"], true);
         let _ = std::fs::remove_dir_all(outbox);
     }
 
@@ -1721,6 +1785,7 @@ pub(crate) mod tests {
         let note = Note {
             since: unix(SystemTime::now()),
             event: new_report_id(),
+            posted: false,
         };
         let (back, n) =
             Made::from_json(&serde_json::from_str(&m.to_json(&note).to_string()).unwrap()).unwrap();

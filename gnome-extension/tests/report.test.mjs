@@ -171,8 +171,11 @@ test('SendReport is called with a long timeout: uploads take longer than D-Busâ€
 
 test('a report dialog the person closed while sending tells the outcome in a notification; the extension going closes it quietly', () => {
     const ext = readFileSync(new URL('../luch@toxblh.github.io/extension.js', import.meta.url), 'utf8');
-    assert.match(ext, /if \(closed\) \{\n\s+if \(!dialog\.luchGone\)\n\s+Main\.notify\(T\.reportTitle, text\);/);
+    assert.match(ext, /if \(dialog\.luchClosed\) \{\n\s+if \(!dialog\.luchGone\)\n\s+Main\.notify\(T\.reportTitle, text\);/);
     assert.match(ext, /stopPicking\(\);\n\s+closeReport\(true\);/);
+    // Closed before the fade-out ends: the Close button and closeReport mark it at once.
+    assert.match(ext, /action: \(\) => \{\n\s+dialog\.luchClosed = true;\n\s+dialog\.close\(\);/);
+    assert.match(ext, /reportDialog\.luchClosed = true;\n\s+reportDialog\.luchGone = gone;/);
 });
 
 test('a file chooser still open goes with the extension', () => {
