@@ -198,12 +198,18 @@ impl Scout {
         self.wake.notify_one();
     }
 
-    /// While `fut` runs a picker is open for `who` (a client's `Find` climbing).
+    /// While `fut` runs a picker is open for `who` (a client's `Find` climbing); closed however it ends, a cancel
+    /// included (a stuck climb that a new Find replaces).
     pub async fn holding<F: std::future::Future>(&self, who: &str, fut: F) -> F::Output {
+        struct Close<'a>(&'a Scout, &'a str);
+        impl Drop for Close<'_> {
+            fn drop(&mut self) {
+                self.0.close(self.1);
+            }
+        }
         self.open(who);
-        let out = fut.await;
-        self.close(who);
-        out
+        let _close = Close(self, who);
+        fut.await
     }
 
     /// Where it stands, for `WifiDirect`.
@@ -514,6 +520,10 @@ mod tests {
         s.close("find");
         s.holding("find", tokio::time::sleep(Duration::from_secs(1)))
             .await;
+        assert_eq!(s.status()["pickers"], 0);
+        // And when it is cancelled (a stuck climb replaced by a new Find): not left open.
+        let held = s.holding("find", tokio::time::sleep(Duration::from_secs(60)));
+        let _ = tokio::time::timeout(Duration::from_secs(1), held).await;
         assert_eq!(s.status()["pickers"], 0);
     }
 

@@ -918,6 +918,25 @@ async fn a_sink_that_tears_down_ends_the_show() {
     sink.until(|s| *s == Seen::StopProjection).await;
 }
 
+/// The XGIMI's 30 fps mode reaches the capture: the sink the session hands to mirror.rs paces at 30.
+#[tokio::test]
+async fn a_sink_given_1080p30_is_sent_30_pictures_a_second() {
+    const CAPS: &[(&str, &str)] = &[
+        (
+            "wfd_video_formats",
+            "00 00 03 10 000000a1 00000000 00000000 00 0000 0000 00 none none",
+        ),
+        ("wfd_audio_codecs", "LPCM 00000003 00"),
+        ("wfd_content_protection", "none"),
+    ];
+    assert_eq!(CAPS[0], XGIMI_MOGO4[0]);
+    let mut sink = FakeSink::start(profile("", CAPS)).await;
+    let o = opened(&mut sink, "Projector").await;
+    sink.until(|s| *s == Seen::Playing).await;
+    assert_eq!(o.neg.video.mode.to_string(), "1920x1080p30");
+    assert_eq!(o.sink().fps, 30);
+}
+
 #[tokio::test]
 async fn a_stop_projection_from_the_sink_ends_the_show() {
     let mut sink = FakeSink::start(profile("", MICROSOFT)).await;

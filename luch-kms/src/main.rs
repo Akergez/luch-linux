@@ -481,16 +481,22 @@ mod tests {
         last_out: i64,
     }
 
-    /// Pictures in a second of the grab loop as luchd runs it for a sink (`--keepalive-ms`, `--max-fps`): a 1 ms
-    /// poll, a picture taking `busy_us` to convert and encode, the screen flipping every `flip_us` (0: still).
-    fn paced_fps(keepalive_ms: i64, max_fps: i64, busy_us: i64, flip_us: i64) -> usize {
+    /// Pictures in a second of the grab loop as luchd runs it (`--keepalive-ms`, `--max-fps`, 0 for none): a poll
+    /// every `tick_us`, a picture taking `busy_us` to convert and encode, the screen flipping every `flip_us` (0:
+    /// still). Returns the pictures in the second second and how much of it the loop spent idle (0..1).
+    fn paced(
+        keepalive_ms: i64,
+        max_fps: i64,
+        busy_us: i64,
+        flip_us: i64,
+        tick_us: i64,
+    ) -> (usize, f64) {
         let mut p = Pace {
             keepalive_us: keepalive_ms * 1000,
-            slot_us: 1_000_000 / max_fps,
+            slot_us: if max_fps > 0 { 1_000_000 / max_fps } else { 0 },
             ..Default::default()
         };
-        let (mut t, mut frames, mut last_flip) = (0i64, Vec::new(), -1i64);
-        // Two seconds; the second one counted.
+        let (mut t, mut frames, mut last_flip, mut busy) = (0i64, 0, -1i64, 0i64);
         while t < 2_000_000 {
             let flip = if flip_us > 0 { t / flip_us } else { 0 };
             let changed = flip != last_flip;
@@ -500,28 +506,50 @@ mod tests {
                 let taken = t;
                 t += busy_us;
                 unsafe { luch_kms_paced(&mut p, taken, t) };
-                frames.push(taken);
+                if taken >= 1_000_000 {
+                    frames += 1;
+                    busy += busy_us;
+                }
             }
-            t += 1000;
+            t += tick_us;
         }
-        frames.iter().filter(|&&f| f >= 1_000_000).count()
+        (frames, 1.0 - busy as f64 / 1e6)
+    }
+
+    fn paced_fps(keepalive_ms: i64, max_fps: i64, busy_us: i64, flip_us: i64) -> usize {
+        // A tick a bit over 1 ms, as poll's 1 ms timeout is: not in step with the frame slots.
+        paced(keepalive_ms, max_fps, busy_us, flip_us, 1_070).0
     }
 
     /// A still screen at 1080p, seen live: 4.6 ms a picture made it 48 a second (the repeat was timed from the end of
-    /// the encode, 16 + 4.6 + the poll's tick). The repeat is timed from the picture's capture: 60, as on a moving
-    /// screen; at 30 for a 30 fps mode; and never above `--max-fps` on a 144 Hz screen.
+    /// the encode, 16 + 4.6 + the poll's tick). The repeat is timed from the picture's capture, a slot's quarter early
+    /// as a flip is: the mode's rate, as on a moving screen, at 60, 50 and 30 a second; and never above `--max-fps` on
+    /// a 144 Hz screen.
     #[test]
     fn a_still_screen_gets_the_full_rate_however_long_a_picture_takes() {
         for busy in [300, 4_600, 9_000] {
             let fps = paced_fps(16, 60, busy, 0);
             assert!((59..=61).contains(&fps), "{busy} µs a picture: {fps} fps");
         }
+        let fps = paced_fps(20, 50, 4_600, 0);
+        assert!((49..=51).contains(&fps), "a 50 fps mode: {fps}");
         let fps = paced_fps(33, 30, 4_600, 0);
         assert!((29..=31).contains(&fps), "a 30 fps mode: {fps}");
         let fps = paced_fps(16, 60, 4_600, 6_944);
         assert!((59..=61).contains(&fps), "a 144 Hz screen: {fps}");
         let fps = paced_fps(16, 60, 4_600, 16_667);
         assert!((59..=61).contains(&fps), "a 60 Hz screen: {fps}");
+    }
+
+    /// A Luch receiver's still screen (no `--max-fps`, a repeat at half the rate): about 30 a second when a picture
+    /// is quick; when one takes longer than the repeat's time (the CPU at a big size), the loop still rests between
+    /// them instead of encoding back to back.
+    #[test]
+    fn a_slow_picture_on_a_still_screen_leaves_the_loop_time_to_rest() {
+        let (fps, _) = paced(33, 0, 2_000, 0, 1_070);
+        assert!((28..=31).contains(&fps), "{fps}");
+        let (fps, idle) = paced(33, 0, 45_000, 0, 1_070);
+        assert!(idle > 0.2, "{fps} a second, {:.0}% idle", idle * 100.0);
     }
 
     /// The layer counts luch-kms tries, as programs() does: six, then three, then one.

@@ -102,7 +102,10 @@ typedef struct { int64_t keepalive_us, slot_us, due_us, last_out; } LuchPace;
 
 // Whether a picture goes at `now`: `changed` (a flip, the cursor), `force` (a keyframe asked for).
 int luch_kms_pace(LuchPace *p, int64_t now, int changed, int force) {
-    if (!changed && now - p->last_out < p->keepalive_us && !force) return 0;
+    // With a cap, a repeat may go a quarter slot early as a flip may (the slot check keeps the rate): the poll's tick
+    // would otherwise make every repeat late (48 a second for a 50 fps mode, whose keepalive is its slot).
+    int64_t still = p->slot_us ? p->keepalive_us - p->slot_us / 4 : p->keepalive_us;
+    if (!changed && now - p->last_out < still && !force) return 0;
     if (p->slot_us && !force && p->due_us && now + p->slot_us / 4 < p->due_us) return 0;
     if (p->slot_us) {
         int64_t next = (p->due_us ? p->due_us : now) + p->slot_us;
@@ -113,9 +116,11 @@ int luch_kms_pace(LuchPace *p, int64_t now, int changed, int force) {
 
 // The picture taken at `taken` was encoded and sent by `sent`. The repeat is timed from when it was taken: timed from
 // `sent`, a still screen got one picture per keepalive plus the convert and encode (48 a second at 1080p, not 60).
+// But never less than half a keepalive after `sent`: a picture slower than the keepalive (the CPU at a big size) does
+// not make the repeats go back to back.
 void luch_kms_paced(LuchPace *p, int64_t taken, int64_t sent) {
-    (void)sent;
-    p->last_out = taken;
+    int64_t rest = sent - p->keepalive_us / 2;
+    p->last_out = taken > rest ? taken : rest;
 }
 
 
