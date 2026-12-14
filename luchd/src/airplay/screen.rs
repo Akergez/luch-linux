@@ -2139,6 +2139,31 @@ mod tests {
             .pack(&[0, 0, 1, 0x41, 1])
             .is_none());
     }
+    /// H.264 on the CPU taking over from the GPU's mid-show (mirror::rungs_for, LUCH-80/82): x264's keyframe comes
+    /// with other parameter sets (High on VA-API, Constrained Baseline here), and the TV gets them in a codec packet
+    /// before it, in the same session.
+    #[test]
+    fn another_encoders_parameter_sets_mid_show_go_out_in_a_new_codec_packet() {
+        let au = |sps: &[u8], pps: &[u8]| {
+            let mut au = vec![0, 0, 0, 1];
+            au.extend_from_slice(sps);
+            au.extend_from_slice(&[0, 0, 0, 1]);
+            au.extend_from_slice(pps);
+            au.extend_from_slice(&[0, 0, 0, 1, 0x65, 0x88, 0x84]);
+            au
+        };
+        let (gpu_sps, gpu_pps) = ([0x67, 0x64, 0x00, 0x28, 0xac], [0x68, 0xeb, 0xc3]);
+        let (cpu_sps, cpu_pps) = ([0x67, 0x42, 0xc0, 0x28, 0xda], [0x68, 0xce, 0x3c, 0x80]);
+        let mut p = Packer::new(Codec::H264, (1920, 1080));
+        assert_eq!(
+            p.pack(&au(&gpu_sps, &gpu_pps)).unwrap().config,
+            Some(avcc(&gpu_sps, &gpu_pps))
+        );
+        let next = p.pack(&au(&cpu_sps, &cpu_pps)).unwrap();
+        assert!(next.idr);
+        assert_eq!(next.config, Some(avcc(&cpu_sps, &cpu_pps)));
+        assert!(p.pack(&au(&cpu_sps, &cpu_pps)).unwrap().config.is_none());
+    }
 
     #[test]
     fn hevc_goes_as_an_hvc1_sample_entry() {

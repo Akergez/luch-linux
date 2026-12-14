@@ -1298,6 +1298,23 @@ fn mute_step(active: bool, recording: bool, made: bool, wanted: bool) -> MuteSte
     }
 }
 
+/// The sound server started again mid-show (pipewire-pulse restarted: LUCH-7T/7U, ALT with GNOME): the null sink
+/// luchd made went with the old one, and `@DEFAULT_MONITOR@` still named it ("No such entity"), so every restart of
+/// the capture failed and the TV went silent for the rest of the show. Made again on the new server before the
+/// capture is started again; true when it was. The old one's module and loopback are not unloaded by their numbers:
+/// those were the old server's, and on the new one the same number may be another module.
+fn heal_cast_sink() -> bool {
+    let mut m = MUTE.lock().unwrap();
+    if m.is_none() || pactl(&["info"]).is_none() || sink_index(CAST_SINK).is_some() {
+        return false;
+    }
+    if let Some(gone) = m.take() {
+        std::mem::forget(gone);
+    }
+    *m = LocalMute::new();
+    m.is_some()
+}
+
 /// Whether a group plays with this computer in step now (a group session runs and the setting is on).
 fn in_step_wanted() -> bool {
     IN_STEP_SESSIONS.load(Ordering::SeqCst) > 0 && crate::in_step::on()
@@ -3196,8 +3213,11 @@ fn encoder_name(kms: bool, node: &str, codec: &str, e: Encoding) -> String {
 }
 
 /// A show's rungs: the ladder (ladder::build) for a receiver of ours, which says what it shows (`shows`); for any
-/// other (a browser, a Chromecast, a Miracast sink, AirPlay) its one codec, on the GPU where this path has it, else
-/// H.264 on the CPU: a new start in another codec is ours only.
+/// other (a browser, a Chromecast, a Miracast sink, AirPlay) its one codec, as far as it goes: on the GPU where this
+/// path has it, then H.264 on the CPU. Another codec mid-show is ours only (a new start), but the same codec from
+/// another encoder needs only the keyframe it begins with, at the same size, which every one of them takes (AirPlay's
+/// codec packet is sent again with the new parameter sets, airplay::screen::Packer). LUCH-80/82 (ALT, an old Intel
+/// on i965): h264_vaapi opened and gave nothing, and with no rung after it AirPlay and Cast showed nothing at all.
 fn rungs_for(
     codec: &'static str,
     shows: &[&'static str],
@@ -3207,12 +3227,14 @@ fn rungs_for(
     if !shows.is_empty() {
         return crate::ladder::build(codec, shows, gpu, cpu);
     }
-    let rung = if gpu.contains(&codec) {
-        Some(Rung { codec, gpu: true })
-    } else {
-        (codec == luch_proto::session::AVC && cpu).then_some(Rung { codec, gpu: false })
-    };
-    rung.into_iter().collect()
+    let mut rungs = Vec::new();
+    if gpu.contains(&codec) {
+        rungs.push(Rung { codec, gpu: true });
+    }
+    if codec == luch_proto::session::AVC && cpu {
+        rungs.push(Rung { codec, gpu: false });
+    }
+    rungs
 }
 
 impl Can {
@@ -6186,6 +6208,9 @@ pub async fn run(
         let rung_from = std::time::Instant::now();
         let mut first = crate::ladder::FirstFrame::new(0);
         let mut deadline = tokio::time::interval(Duration::from_millis(250));
+        // Said once, that this rung's first picture went out (only its absence was said before: LUCH-7T/7U's log could
+        // not tell whether a picture was shown).
+        let mut said_first = false;
         // The words of an encoder that broke mid-show (ladder.rs): the show goes on with the next rung.
         let mut broke: Option<String> = None;
         // luch-kms crashed mid-show and starts again at this rung (kms_gone).
@@ -6232,6 +6257,15 @@ pub async fn run(
                     }
                 }
                 _ = second.tick() => {
+                    if !said_first && !t.audio_only && started.pictured() {
+                        said_first = true;
+                        eprintln!(
+                            "[luchd] {}: first picture out of {} within {} ms",
+                            t.name,
+                            encoding.name(codec),
+                            rung_from.elapsed().as_millis()
+                        );
+                    }
                     // Sender-side numbers, once a second: to the receiver (for its on-screen overlay) and to D-Bus.
                     let frames = video.seq.load(Ordering::Relaxed) as u64;
                     let bytes = video.bytes.load(Ordering::Relaxed);
@@ -6673,7 +6707,12 @@ pub async fn run(
                             } else {
                                 eprintln!("[luchd] {}: the sound's capture did not start ({e}): the picture goes on without sound", t.name);
                             }
-                        } else if sound_restarts.allow(std::time::Instant::now()) && restart_sound(&p) {
+                        } else if sound_restarts.allow(std::time::Instant::now()) && {
+                            if heal_cast_sink() {
+                                eprintln!("[luchd] sound: the sound server started again without {CAST_SINK}: made it again");
+                            }
+                            restart_sound(&p)
+                        } {
                             eprintln!("[luchd] {}: the sound's capture failed ({e}); started it again", t.name);
                         } else if t.audio_only {
                             // A sound-only show has nothing left to show (its capture's end is kept from the branch:
@@ -9344,7 +9383,7 @@ mod tests {
         assert!(e.contains("video/hevc"), "{e}");
     }
 
-    /// A receiver of ours gets the ladder; any other keeps its one codec, on the GPU, else H.264 on the CPU.
+    /// A receiver of ours gets the ladder; any other keeps its one codec: on the GPU, then H.264 on the CPU.
     #[test]
     fn a_receiver_not_of_ours_keeps_its_one_codec() {
         use luch_proto::session::{AV1, AVC, HEVC};
@@ -9353,7 +9392,12 @@ mod tests {
             rungs_for(AV1, &[AV1, HEVC, AVC], &[AV1, AVC], true),
             vec![r(AV1, true), r(AVC, true), r(AVC, false)]
         );
-        assert_eq!(rungs_for(AVC, &[], &[AV1, AVC], true), vec![r(AVC, true)]);
+        // LUCH-80/82: H.264 on the GPU that gives nothing goes on on the CPU, for AirPlay and Cast as for ours.
+        assert_eq!(
+            rungs_for(AVC, &[], &[AV1, AVC], true),
+            vec![r(AVC, true), r(AVC, false)]
+        );
+        assert_eq!(rungs_for(AVC, &[], &[AV1, AVC], false), vec![r(AVC, true)]);
         assert_eq!(rungs_for(AVC, &[], &[AV1], true), vec![r(AVC, false)]);
         assert_eq!(rungs_for(HEVC, &[], &[HEVC], true), vec![r(HEVC, true)]);
         assert!(rungs_for(HEVC, &[], &[AV1], true).is_empty());
