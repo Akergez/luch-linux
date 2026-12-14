@@ -167,6 +167,12 @@ Bugs and ideas: [issues](https://github.com/Luch-stream/luch-linux/issues). Than
 Latency techniques follow [Sunshine](https://github.com/LizardByte/Sunshine),
 [Moonlight](https://github.com/moonlight-stream) and [ALVR](https://github.com/alvr-org/ALVR).
 
+## Community
+
+- Chat: [Discord](https://discord.gg/RSQ4tMJY9W) · [Telegram chat](https://t.me/luch_linux) · news in the [Telegram channel](https://t.me/luch_stream)
+- Questions and ideas: [GitHub Discussions](https://github.com/orgs/Luch-stream/discussions)
+- Like Luch? [Support it](https://toxblh.com/support/)
+
 ## License
 
 [GPL-3.0-or-later](LICENSE).

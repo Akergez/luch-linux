@@ -169,6 +169,12 @@ curl -fsSL https://github.com/Luch-stream/luch-linux/releases/latest/download/in
 Приёмы снижения задержки взяты из [Sunshine](https://github.com/LizardByte/Sunshine),
 [Moonlight](https://github.com/moonlight-stream) и [ALVR](https://github.com/alvr-org/ALVR).
 
+## Сообщество
+
+- Чат: [Discord](https://discord.gg/RSQ4tMJY9W) · [чат в Telegram](https://t.me/luch_linux) · новости в [канале Telegram](https://t.me/luch_stream)
+- Вопросы и идеи: [GitHub Discussions](https://github.com/orgs/Luch-stream/discussions)
+- Нравится Луч? [Поддержите его](https://toxblh.com/support/)
+
 ## Лицензия
 
 [GPL-3.0-or-later](LICENSE).
