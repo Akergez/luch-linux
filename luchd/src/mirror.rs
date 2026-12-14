@@ -8886,8 +8886,16 @@ mod tests {
                 tokio::time::sleep(Duration::from_millis(250)).await;
             }
         };
-        ticks(5).await;
-        let s = tick_group(&mut g, &speakers, &video, &audio, None);
+        // Until the device times its packets by pts (up to 5 s: a busy CI runner took longer than 1.25 s for the
+        // first ones, and the check below saw "arrival" and 500 ms).
+        let mut s = Value::Null;
+        for i in 0..20 {
+            ticks(1).await;
+            s = tick_group(&mut g, &speakers, &video, &audio, None);
+            if i >= 4 && s["members"][1]["airplay"]["timed"] == "pts" {
+                break;
+            }
+        }
         let m = &s["members"][1];
         assert_eq!(
             (
