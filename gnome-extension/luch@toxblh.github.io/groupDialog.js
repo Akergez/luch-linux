@@ -3,6 +3,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import Clutter from 'gi://Clutter';
 import St from 'gi://St';
+import {vbox} from './box.js';
 
 import {CheckBox} from 'resource:///org/gnome/shell/ui/checkBox.js';
 import * as ModalDialog from 'resource:///org/gnome/shell/ui/modalDialog.js';
@@ -13,7 +14,7 @@ const PLAIN = 'border: 2px solid transparent; border-radius: 8px; padding: 6px 1
 
 /** A button that is one of a few, marked when chosen. */
 function option(text, sub) {
-    const box = new St.BoxLayout({vertical: true});
+    const box = vbox();
     box.add_child(new St.Label({text, style: 'font-weight: bold;'}));
     if (sub) {
         const l = new St.Label({text: sub, style: 'font-size: 0.9em; opacity: 0.75;'});
@@ -27,7 +28,7 @@ function option(text, sub) {
 export function chooseGroup(receivers, t) {
     const choice = new Choice(receivers, t);
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
-    const box = new St.BoxLayout({vertical: true, style: 'spacing: 10px; min-width: 440px; max-width: 520px;'});
+    const box = vbox({style: 'spacing: 10px; min-width: 440px; max-width: 520px;'});
     box.add_child(new St.Label({text: t.title, style: 'font-weight: bold; font-size: 1.2em;'}));
 
     box.add_child(new St.Label({text: t.what, style: 'opacity: 0.75;'}));
@@ -64,7 +65,7 @@ export function chooseGroup(receivers, t) {
 
     const more = new St.Button({label: `${t.more} ▸`, can_focus: true, x_align: Clutter.ActorAlign.START,
         style: 'margin-top: 6px;'});
-    const timingBox = new St.BoxLayout({vertical: true, style: 'spacing: 4px;', visible: false});
+    const timingBox = vbox({style: 'spacing: 4px;', visible: false});
     timingBox.add_child(new St.Label({text: t.timing, style: 'opacity: 0.75;'}));
     const timings = ['watch', 'interactive'].map(m => {
         const b = option(t.timings[m]);

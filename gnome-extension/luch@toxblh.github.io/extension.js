@@ -6,6 +6,7 @@ import Clutter from 'gi://Clutter';
 import GObject from 'gi://GObject';
 import Pango from 'gi://Pango';
 import St from 'gi://St';
+import {vbox} from './box.js';
 
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {CheckBox} from 'resource:///org/gnome/shell/ui/checkBox.js';
@@ -493,7 +494,7 @@ function askCode(name, state, opened = () => {}) {
     const password = askedFor(state) === 'password';
     const rule = codeRule(state, T);
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
-    const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; min-width: 320px;'});
+    const box = vbox({style: 'spacing: 12px; min-width: 320px;'});
     box.add_child(new St.Label({text: password ? T.passwordTitle(name) : T.codeTitle(name),
         style: 'font-weight: bold; font-size: 1.2em;'}));
     const hint = new St.Label({text: password ? T.passwordHint : T.codeHint});
@@ -567,7 +568,7 @@ function askCode(name, state, opened = () => {}) {
 /** A question with Cancel and `yes`; true when the person chose `yes`. */
 function confirm(title, body, yes) {
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
-    const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; max-width: 420px;'});
+    const box = vbox({style: 'spacing: 12px; max-width: 420px;'});
     box.add_child(new St.Label({text: title, style: 'font-weight: bold; font-size: 1.2em;'}));
     const text = new St.Label({text: body});
     text.clutter_text.line_wrap = true;
@@ -599,7 +600,7 @@ function confirm(title, body, yes) {
  */
 function reportForm(join, before) {
     const dialog = new ModalDialog.ModalDialog({destroyOnClose: true});
-    const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; min-width: 420px;'});
+    const box = vbox({style: 'spacing: 12px; min-width: 420px;'});
     const title = new St.Label({text: join ? T.reportJoin(join.name) : T.reportWhat,
         style: 'font-weight: bold; font-size: 1.2em;'});
     title.clutter_text.line_wrap = true;
@@ -729,7 +730,7 @@ function reportDone(line, actions) {
         if (reportDialog === dialog)
             reportDialog = null;
     });
-    const box = new St.BoxLayout({vertical: true, style: 'spacing: 12px; max-width: 480px;'});
+    const box = vbox({style: 'spacing: 12px; max-width: 480px;'});
     box.add_child(new St.Label({text: T.reportTitle, style: 'font-weight: bold; font-size: 1.2em;'}));
     const status = new St.Label({text: line});
     status.clutter_text.line_wrap = true;
@@ -837,7 +838,7 @@ class TvRow extends PopupMenu.PopupBaseMenuItem {
         super._init();
         this.icon = new St.Icon({style_class: 'popup-menu-icon'});
         this.add_child(this.icon);
-        const lines = new St.BoxLayout({vertical: true, x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        const lines = vbox({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
         this.label = new St.Label({text: name, style_class: 'luch-row-name'});
         this.label.clutter_text.line_wrap = true;
         this.label.clutter_text.line_wrap_mode = Pango.WrapMode.WORD_CHAR;
