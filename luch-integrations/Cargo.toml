@@ -1,6 +1,6 @@
 [package]
 name = "luch-integrations"
-version = "0.7.6"
+version = "0.7.7"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Luch in the desktops: GNOME Shell's extension, KDE Plasma's widget, Phosh's tile and the file managers' menus, found, installed for one person and kept up to date"
