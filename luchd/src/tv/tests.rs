@@ -1359,6 +1359,19 @@ mod cast_mirroring {
         assert_eq!(m.lock().unwrap().from.unwrap().ip(), six);
     }
 
+    /// A TV that says CAST_INIT_TIMEOUT to the LAUNCH and has the app up all the same (a TCL's Cast on Android 9)
+    /// mirrors: the app is asked after, not given up on.
+    #[tokio::test]
+    async fn a_launch_that_timed_out_on_the_tv_but_came_up_mirrors() {
+        let fake = FakeCast::start(600.0).await;
+        fake.tv.lock().unwrap().slow_launch = true;
+        let s = cast_stream::start(&cast_txt(fake.port), want(vec![AVC], false))
+            .await
+            .unwrap();
+        assert!(s.media.video.is_some());
+        assert_eq!(fake.tv.lock().unwrap().app_id, MIRRORING_APP);
+    }
+
     /// A TV without the audio mirroring app (an XGIMI's mediashell says NOT_FOUND) takes the sound alone through the
     /// mirroring one.
     #[tokio::test]

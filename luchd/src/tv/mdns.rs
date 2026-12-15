@@ -50,6 +50,22 @@ pub fn device(address: &str, port: u16, txt: &HashMap<String, String>) -> Option
     })
 }
 
+/// How often a device kept after its announcement went is asked whether it still answers.
+const RECHECK: std::time::Duration = std::time::Duration::from_secs(60);
+
+/// Whether a device takes a TCP connection on its port within a moment.
+async fn answers(d: &Device) -> bool {
+    let to = std::net::SocketAddr::new(d.address, d.port);
+    matches!(
+        tokio::time::timeout(
+            std::time::Duration::from_millis(1500),
+            tokio::net::TcpStream::connect(to)
+        )
+        .await,
+        Ok(Ok(_))
+    )
+}
+
 /// Makes a device from an announcement: instance name, address, port, TXT and the interface it came on.
 pub type Make = fn(&str, &str, u16, &HashMap<String, String>, &str) -> Option<Device>;
 
@@ -129,7 +145,30 @@ pub async fn browse(
         .deserialize()?;
     // Avahi's instance name -> our id, for ItemRemove.
     let mut names: HashMap<String, String> = HashMap::new();
-    while let Some(msg) = signals.next().await {
+    // Devices Avahi said were gone that still answered on their port: kept, and asked again now and then (`held`).
+    let mut held: HashMap<String, Device> = HashMap::new();
+    let mut recheck = tokio::time::interval(RECHECK);
+    recheck.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    loop {
+        let msg = tokio::select! {
+            m = signals.next() => match m { Some(m) => m, None => break },
+            _ = recheck.tick(), if !held.is_empty() => {
+                let mut gone = Vec::new();
+                for (id, d) in &held {
+                    if !answers(d).await {
+                        gone.push(id.clone());
+                    }
+                }
+                for id in gone {
+                    held.remove(&id);
+                    if tvs.remove(&id) {
+                        eprintln!("[luchd] {service}: {id} answers no more: gone");
+                        on_change();
+                    }
+                }
+                continue;
+            }
+        };
         let msg = msg?;
         let header = msg.header();
         if header.path().map(|p| p.as_str()) != Some(browser.as_str()) {
@@ -154,7 +193,18 @@ pub async fn browse(
             if let Some(id) = names.remove(&name) {
                 let gone = if id.starts_with("airplay:") {
                     tvs.remove_airplay(&id, service == crate::airplay::RAOP_TYPE)
+                } else if let Some(d) = tvs.device(&id).filter(|_| !held.contains_key(&id)) {
+                    // Some TVs let their announcement lapse while they are on and reachable (a TCL's Cast went
+                    // every few minutes): one that still answers on its port stays.
+                    if answers(&d).await {
+                        eprintln!("[luchd] {service}: {} went from mDNS but answers: kept", d.name);
+                        held.insert(id.clone(), d);
+                        false
+                    } else {
+                        tvs.remove(&id)
+                    }
                 } else {
+                    held.remove(&id);
                     tvs.remove(&id)
                 };
                 if gone {
@@ -170,6 +220,7 @@ pub async fn browse(
         .await
         {
             Ok(Ok(Some(d))) => {
+                held.remove(&d.id);
                 names.insert(name, d.id.clone());
                 if d.id.starts_with("airplay:") {
                     tvs.avahi_saw(&d.id, service == crate::airplay::RAOP_TYPE);
@@ -190,6 +241,17 @@ pub async fn browse(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn a_device_that_takes_a_connection_answers_and_one_that_does_not_does_not() {
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = l.local_addr().unwrap().port();
+        let txt = crate::txt_map(&[b"id=ab".to_vec(), b"fn=TV".to_vec()]);
+        let d = device("127.0.0.1", port, &txt).unwrap();
+        assert!(answers(&d).await);
+        drop(l);
+        assert!(!answers(&d).await);
+    }
 
     #[test]
     fn a_txt_record_makes_a_chromecast_and_a_speaker_and_a_group() {

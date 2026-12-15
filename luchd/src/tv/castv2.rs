@@ -602,6 +602,11 @@ async fn until_let_go(l: &mut Option<LetGo>) {
     }
 }
 
+/// How long a LAUNCH is given to bring its app up.
+const LAUNCH_WAIT: Duration = Duration::from_secs(20);
+/// A LAUNCH_ERROR's reason that some TVs give while the app is still coming up.
+const INIT_TIMEOUT: &str = "CAST_INIT_TIMEOUT";
+
 /// `launch`, unless the start is let go of before the LAUNCH goes out. One let go of after it has gone is still
 /// waited for (the app comes up), and the caller closes what it launched.
 async fn launch_unless(
@@ -631,10 +636,22 @@ async fn launch_unless(
     }
     let id = ch.request(PLATFORM, NS_RECEIVER, ask).await.map_err(io)?;
     // The app may take a few seconds to come up; a status without it is not yet the answer.
-    let (app_session, transport, volume) = timeout(Duration::from_secs(20), async {
+    let mut late = None;
+    let waited = timeout(LAUNCH_WAIT, async {
         loop {
             let v = ch.next().await.map_err(io)?.body();
             match v["type"].as_str() {
+                // Some TVs (a TCL's Cast on Android 9) say CAST_INIT_TIMEOUT and bring the app up all the same a
+                // moment later: asked again until the wait is over.
+                Some("LAUNCH_ERROR")
+                    if v["requestId"].as_u64() == Some(id)
+                        && v["reason"].as_str() == Some(INIT_TIMEOUT) =>
+                {
+                    late = Some(INIT_TIMEOUT);
+                    ch.request(PLATFORM, NS_RECEIVER, json!({"type": "GET_STATUS"}))
+                        .await
+                        .map_err(io)?;
+                }
                 Some("LAUNCH_ERROR") if v["requestId"].as_u64() == Some(id) => {
                     return Err(format!(
                         "the Chromecast could not start its player: {}",
@@ -650,8 +667,11 @@ async fn launch_unless(
             }
         }
     })
-    .await
-    .map_err(|_| "the Chromecast did not start its player".to_string())??;
+    .await;
+    let (app_session, transport, volume) = waited.map_err(|_| match late {
+        Some(r) => format!("the Chromecast could not start its player: {r}"),
+        None => "the Chromecast did not start its player".to_string(),
+    })??;
     ch.send(&transport, NS_CONNECTION, &json!({"type": "CONNECT"}))
         .await
         .map_err(io)?;

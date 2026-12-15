@@ -45,6 +45,8 @@ pub struct Tv {
     pub launched: Value,
     /// Apps this TV does not have (LAUNCH_ERROR NOT_FOUND), as some Google TVs lack the audio mirroring one.
     pub lacks: Vec<&'static str>,
+    /// Answers a LAUNCH with LAUNCH_ERROR CAST_INIT_TIMEOUT and has the app up all the same (a TCL's Cast).
+    pub slow_launch: bool,
     /// What the mirroring receiver takes (Cast codec names) and the limits its ANSWER gives.
     pub takes: Vec<&'static str>,
     pub constraints: Value,
@@ -351,6 +353,12 @@ async fn handle(m: Message, open: &mut HashSet<(String, String)>, tv: &Mutex<Tv>
                     t.launched = v.clone();
                     t.media_session = 0;
                     t.mirror = None;
+                    if t.slow_launch {
+                        return reply(
+                            NS_RECEIVER,
+                            json!({"type": "LAUNCH_ERROR", "requestId": id, "reason": "CAST_INIT_TIMEOUT"}),
+                        );
+                    }
                 }
                 "LAUNCH" => {
                     return reply(

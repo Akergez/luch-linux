@@ -1017,7 +1017,11 @@ impl Luch {
         if let Some(s) = p2p::scout::get() {
             s.touch();
         }
-        self.mirror_sized(id, source, 0, 0, conn).await
+        let r = self.mirror_sized(id.clone(), source, 0, 0, conn).await;
+        if let Err(e) = &r {
+            eprintln!("[luchd] mirror {id}: {e}");
+        }
+        r
     }
 
     async fn mirror_sized(
@@ -5175,6 +5179,7 @@ async fn pair_changed(conn: &Connection, id: &str, state: &Value) {
 }
 
 async fn mirror_failed(conn: &Connection, id: &str, reason: &str) {
+    eprintln!("[luchd] mirroring to {id} failed: {reason}");
     // A move to it is refused, in the failure's words.
     moving::session(id, json!({"state": "error", "detail": reason}));
     if let Ok(e) = SignalEmitter::new(conn, p::DBUS_PATH) {
