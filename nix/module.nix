@@ -30,6 +30,15 @@ in {
 
     receive.enable = lib.mkEnableOption "the Luch receiver (show another device's screen on this computer)";
 
+    autostart = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Start `luchd` (and `luch-recv`, when enabled) at graphical login. With `false` they stay available for manual
+        start, but are not started automatically.
+      '';
+    };
+
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -107,7 +116,7 @@ in {
 
     systemd.user.services.luchd = {
       description = "Luch sender daemon (screen mirroring to Luch receivers)";
-      wantedBy = ["graphical-session.target"];
+      wantedBy = lib.optional cfg.autostart "graphical-session.target";
       partOf = ["graphical-session.target"];
       after = ["graphical-session.target"];
       restartTriggers = [cfg.package];
@@ -131,7 +140,7 @@ in {
 
     systemd.user.services.luch-recv = lib.mkIf cfg.receive.enable {
       description = "Luch receiver (shows other devices' screens and plays their sound)";
-      wantedBy = ["graphical-session.target"];
+      wantedBy = lib.optional cfg.autostart "graphical-session.target";
       partOf = ["graphical-session.target"];
       after = ["graphical-session.target"];
       restartTriggers = [cfg.package];

@@ -79,6 +79,7 @@ you installed yourself.
     enable = true;
     # users = [ "alice" ];          # add to video and render (KMS, VA-API)
     # receive.enable = true;        # the receiver, off until asked for
+    # autostart = false;            # do not start luchd/luch-recv at login
   };
 }
 ```
