@@ -314,6 +314,9 @@ pub async fn serve(
                 }
                 for a in o.conn.take_answers() {
                     let what = pending.iter().position(|(c, _)| Some(*c) == a.cseq()).map(|i| pending.remove(i).1);
+                    if what == Some("low latency") {
+                        eprintln!("[luchd] miracast {}: low latency mode answered {:?}", o.name, a.start);
+                    }
                     if a.code() != Some(200) {
                         eprintln!("[luchd] miracast {}: {} answered {:?}", o.name, what.unwrap_or("?"), a.start);
                         // A sink that refuses our keep-alive keeps the session without it (LG, fluxcast).
@@ -323,7 +326,7 @@ pub async fn serve(
                     }
                 }
                 // Samsung's low latency mode, once the TV has shown it speaks its extensions.
-                if o.neg.quirks.sec_low_latency && o.conn.sec_seen && !sec_on {
+                if o.neg.quirks.sec_low_latency && (o.conn.sec_seen || o.neg.quirks.sec_unasked) && !sec_on {
                     sec_on = true;
                     let m = Message::request("SET_PARAMETER", uri).body("wfd_sec_low_latency_mode: on\r\n");
                     if let Ok(c) = o.conn.send(m).await {
@@ -347,6 +350,15 @@ pub async fn serve(
             },
             why = o.reach.gone() => break why,
             _ = second.tick() => {
+                // A Samsung that sends no `wfd_sec_*` of its own is asked within the first second, not at the first
+                // keep-alive's answer 20 s in.
+                if o.neg.quirks.sec_low_latency && o.neg.quirks.sec_unasked && !sec_on {
+                    sec_on = true;
+                    let m = Message::request("SET_PARAMETER", uri).body("wfd_sec_low_latency_mode: on\r\n");
+                    if let Ok(c) = o.conn.send(m).await {
+                        pending.push((c, "low latency"));
+                    }
+                }
                 let stream = o.sender.stats();
                 let bytes = stream["bytes"].as_u64().unwrap_or(0);
                 let mbps = (bytes - last_bytes) as f64 * 8.0 / 1e6;

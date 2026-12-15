@@ -29,6 +29,9 @@ pub struct Quirks {
     pub keepalive: bool,
     /// `wfd_sec_low_latency_mode: on` after PLAY, once the sink has sent a `wfd_sec_*` parameter itself.
     pub sec_low_latency: bool,
+    /// The low latency mode goes out without waiting for a `wfd_sec_*` of the sink's own: its agent is a Samsung's
+    /// (`SEC-`), which some send none of (a UE50TU7002: 1 s behind without it).
+    pub sec_unasked: bool,
     /// Ask a Samsung in Multi View for the full screen (`wfd_sec_view_mode: full`).
     pub sec_full_view: bool,
     /// `microsoft_latency_management_capability: low` in M4.
@@ -46,6 +49,7 @@ impl Default for Quirks {
         Quirks {
             keepalive: true,
             sec_low_latency: false,
+            sec_unasked: false,
             sec_full_view: false,
             ms_low_latency: false,
             baseline_only: false,
@@ -77,6 +81,11 @@ pub const RULES: &[Rule] = &[
             q.sec_low_latency = true;
             q.sec_full_view = true;
         },
+    },
+    Rule {
+        name: "samsung-agent",
+        when: |s| s.agent.contains("SEC-"),
+        then: |q| q.sec_unasked = true,
     },
     Rule {
         // Constrained Baseline is the only H.264 profile Samsung's TVs take (sway-miracast's history), whatever

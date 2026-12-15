@@ -1712,7 +1712,12 @@ impl Luch {
         } else {
             id
         };
-        if on && !self.st.lock().await.found.contains_key(&id) && self.tvs.device(&id).is_none() {
+        // A Miracast TV met over Wi-Fi Direct is in neither list while it is mirroring: what mirrors is known too.
+        let known = {
+            let s = self.st.lock().await;
+            s.found.contains_key(&id) || s.mirrors.contains_key(&id)
+        };
+        if on && !known && self.tvs.device(&id).is_none() {
             return Err(fdo::Error::InvalidArgs(format!("unknown receiver {id}")));
         }
         let url = if on {
@@ -8304,8 +8309,14 @@ async fn miracast_offer(
             "this computer's GPU encodes no H.264, which every Miracast sink needs".into(),
         ));
     }
-    // Full HD; 4K only with H.265, which only R2 sinks take.
-    let max = if codecs.contains(&tv::wfd::proto::Codec::H265) {
+    // Full HD; 4K only with H.265, which only R2 sinks take, and only for a screen here with more than Full HD's
+    // pixels: a 1920x1200 laptop's picture sent as 4K is the same picture, four times the bytes, and a TV that decodes
+    // and scales it slower (a UE50TU7002 took 4K30 over 1080p30).
+    let shown = display::biggest_monitor().await.map(|m| m.0);
+    // `LUCH_WFD_4K=1` takes the sink's biggest all the same (to compare).
+    let small_screen = std::env::var_os("LUCH_WFD_4K").is_none()
+        && shown.is_some_and(|s| s.width as u64 * s.height as u64 <= 1920 * 1200);
+    let max = if codecs.contains(&tv::wfd::proto::Codec::H265) && !small_screen {
         (3840, 2160)
     } else {
         (1920, 1080)
