@@ -570,6 +570,7 @@ pub fn failure(reason: u32, tv: &str) -> String {
              (docs/wifi-direct.md)"
         ),
         7 => format!("{tv} wants a PIN"),
+        0 => format!("the Wi-Fi Direct group with {tv} did not come up (NetworkManager gave no reason): try again"),
         r => format!("NetworkManager could not connect to {tv} (reason {r})"),
     }
 }

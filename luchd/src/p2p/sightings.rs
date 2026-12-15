@@ -26,8 +26,21 @@ pub fn hold(on: bool) {
     HELD.store(on, std::sync::atomic::Ordering::Relaxed);
 }
 
+/// The sink a session over Wi-Fi Direct is with: listed for as long as it lasts, though nothing searches then.
+static IN_USE: Mutex<Option<String>> = Mutex::new(None);
+
+/// The sink (its Wi-Fi Direct address) a session is with now, or none.
+pub fn in_use(addr: Option<&str>) {
+    *IN_USE.lock().unwrap() = addr.map(str::to_string);
+}
+
 fn kept(t: &Instant) -> bool {
     HELD.load(std::sync::atomic::Ordering::Relaxed) || t.elapsed() < FORGET_AFTER
+}
+
+/// Whether the sighting of `addr` at `t` stays listed: heard lately, a picker open, or its session going on.
+fn kept_at(addr: &str, t: &Instant) -> bool {
+    kept(t) || IN_USE.lock().unwrap().as_deref() == Some(addr)
 }
 
 /// Held by tests that list TVs while another one notes sightings of its own.
@@ -66,12 +79,12 @@ pub fn note(sinks: &[Sink]) {
         // Heard again without its WFD IE (NetworkManager keeps none for a probe without ours): what it said
         // before stands.
         let s = match seen.get(&s.addr) {
-            Some((old, t)) if s.possible && !old.possible && kept(t) => old.clone(),
+            Some((old, t)) if s.possible && !old.possible && kept_at(&s.addr, t) => old.clone(),
             _ => s.clone(),
         };
         seen.insert(s.addr.clone(), (s, Instant::now()));
     }
-    seen.retain(|_, (_, t)| kept(t));
+    seen.retain(|a, (_, t)| kept_at(a, t));
 }
 
 pub fn fresh() -> Vec<Sink> {
@@ -79,7 +92,7 @@ pub fn fresh() -> Vec<Sink> {
     let mut v: Vec<Sink> = g
         .iter()
         .flat_map(|m| m.values())
-        .filter(|(_, t)| kept(t))
+        .filter(|(s, t)| kept_at(&s.addr, t))
         .map(|(s, _)| s.clone())
         .collect();
     v.sort_by(|a, b| (&a.name, &a.addr).cmp(&(&b.name, &b.addr)));
@@ -226,6 +239,27 @@ mod tests {
     }
 
     const SINK_IE: [u8; 9] = [0, 0, 6, 0x01, 0x11, 0x1c, 0x44, 0, 0x36];
+
+    /// The TV a session is with stays listed however long ago it was heard (nothing searches while a group is up),
+    /// and ages like any other once the session ends.
+    #[tokio::test]
+    async fn the_tv_a_session_is_with_stays_listed() {
+        let _i = isolated().await;
+        let s = sink("da:a3:5c:b1:fa:e6", "[TV] Samsung 7 Series (50)", &SINK_IE);
+        let long_ago = Instant::now()
+            .checked_sub(FORGET_AFTER + Duration::from_secs(60))
+            .unwrap();
+        SEEN.lock()
+            .unwrap()
+            .get_or_insert_with(HashMap::new)
+            .insert(s.addr.clone(), (s.clone(), long_ago));
+        in_use(Some(&s.addr));
+        assert_eq!(by_id("miracast:da:a3:5c:b1:fa:e6").unwrap().name, s.name);
+        note(&[]);
+        assert!(by_id("miracast:da:a3:5c:b1:fa:e6").is_some(), "a search meanwhile keeps it");
+        in_use(None);
+        assert!(by_id("miracast:da:a3:5c:b1:fa:e6").is_none());
+    }
 
     #[test]
     fn a_tv_on_the_lan_too_is_one_row() {

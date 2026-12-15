@@ -79,7 +79,7 @@ test('the menus have the same words in every language', () => {
             assert.deepEqual(keys(t[table]), keys(en[table]), table);
     }
     // luchd's steps of a show over Wi-Fi Direct (p2p/session.rs Say), each in the row.
-    assert.deepEqual(keys(en.mirrorSteps), ['allow', 'asking', 'connecting', 'looking', 'preparing', 'switching']);
+    assert.deepEqual(keys(en.mirrorSteps), ['allow', 'asking', 'connecting', 'looking', 'preparing', 'retrying', 'switching']);
     assert.deepEqual(keys(uk.moveReasons), keys(ru.moveReasons));
     assert.deepEqual(keys(en.quietModes), ['ask', 'off', 'on']);
 });

@@ -8460,6 +8460,7 @@ async fn start_miracast_p2p(
         name: host.to_string(),
         rtsp_port: tv::wfd::RTSP_PORT,
         within: p2p::session::ALLOW_WITHIN,
+        attempt: 0,
     };
     let (st, conn, row, id, source) = (
         st.clone(),

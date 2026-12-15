@@ -266,6 +266,8 @@ pub struct Want {
     pub rtsp_port: u16,
     /// How long the TV (and its person) may take.
     pub within: Duration,
+    /// Which try this is (0 the first): a later one may ask for the other role (`plan`).
+    pub attempt: u8,
 }
 
 /// A group with a TV that is up.
@@ -345,6 +347,21 @@ const POLL: Duration = Duration::from_millis(200);
 const STARTED_AFTER: Duration = Duration::from_secs(1);
 /// The group owner intent for a group we want to own (not 15: a TV at 15 would make both fail).
 const OWN: u8 = 14;
+/// GO intent that leaves the group to the TV.
+const LEAVE: u8 = 0;
+
+/// The GO intent of a try (`attempt`, 0 the first). On the Wi-Fi network's own channel this computer owns the group
+/// (one channel, no switching), the TV only on the last try. Off it, owning means a second channel, which some
+/// adapters make badly (a group on 2.4 GHz beside a 5 GHz network formed one try in three): the TV is asked to own
+/// it first, NetworkManager's own intent next.
+pub fn intent_for(own_channel: bool, attempt: u8) -> u8 {
+    match (own_channel, attempt) {
+        (true, 0 | 1) => OWN,
+        (true, _) => LEAVE,
+        (false, 1) => nm::INTENT,
+        (false, _) => LEAVE,
+    }
+}
 
 /// The group up now, if any: the radio has room for one.
 static UP: Mutex<Option<String>> = Mutex::new(None);
@@ -534,17 +551,13 @@ impl P2p {
 
     /// How to connect to `sink`: join the group it keeps; otherwise own the group when that keeps the radio on one
     /// channel (the Wi-Fi network's), and leave it to the negotiation when it does not.
-    pub fn plan(&self, sink: &Sink) -> Plan {
+    pub fn plan(&self, sink: &Sink, attempt: u8) -> Plan {
         let channel = channel::pick_go(self.sta, self.phy.as_ref());
         let keeps = self
             .phy
             .as_ref()
             .is_none_or(|p| p.concurrency() != Concurrency::Never);
-        let intent = if channel.same && keeps {
-            OWN
-        } else {
-            nm::INTENT
-        };
+        let intent = intent_for(channel.same && keeps, attempt);
         Plan {
             join: sink.owner,
             intent,
@@ -579,7 +592,7 @@ impl P2p {
         let mut sink = sink.clone();
         let (plan, events) = match &self.wpas {
             Some(w) => {
-                let plan = self.plan(&sink);
+                let plan = self.plan(&sink, want.attempt);
                 if let Err(e) = w.set_wfd_ies(&ies).await {
                     eprintln!("[luchd] p2p: our WFD IE not set: {e}");
                 }
@@ -707,6 +720,9 @@ impl P2p {
         }
         let mut started: Option<Started> = None;
         let (mut asked, mut said_waiting) = (false, false);
+        // The device's last reason other than none: by the time the connection is seen failed, the device may have
+        // gone on to "disconnected" with none (a supplicant timeout read as "reason 0").
+        let mut why = 0;
         loop {
             let next = async {
                 match events.as_mut() {
@@ -737,10 +753,15 @@ impl P2p {
                     }
                 }
                 _ = tokio::time::sleep(POLL) => {
-                    match nm.active_state(active).await {
+                    let state = nm.active_state(active).await;
+                    let now = nm.device_state().await.1;
+                    if now != 0 {
+                        why = now;
+                    }
+                    match state {
                         Some(nm::ACTIVATED) => break,
                         Some(s) if s < 3 => {}
-                        _ => return Err(nm::failure(nm.device_state().await.1, tv)),
+                        _ => return Err(nm::failure(why, tv)),
                     }
                     if !said_waiting && !asked && begun.elapsed() >= SAY_WAITING {
                         said_waiting = true;

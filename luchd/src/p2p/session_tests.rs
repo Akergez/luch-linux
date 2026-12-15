@@ -302,6 +302,7 @@ fn each_step_has_words_for_the_person() {
         Say::Allow,
         Say::Connecting,
         Say::Preparing,
+        Say::Retrying,
     ]
     .iter()
     .map(|s| (s.step(), s.words()))
@@ -318,6 +319,7 @@ fn each_step_has_words_for_the_person() {
                 "preparing",
                 "Wi-Fi Direct on this computer is getting ready…"
             ),
+            ("retrying", "Trying again…"),
         ]
     );
     assert_eq!(Say::of(Step::Preparing), Say::Preparing);
@@ -413,4 +415,27 @@ async fn a_deny_over_mice_is_no_reason_to_try_wifi_direct() {
     assert!(why.contains(mice::REFUSED), "{why}");
     assert!(!mice::worth_another_way(&why), "the TV's person said no");
     fake.until(|s| *s == Seen::Closed).await;
+}
+
+/// The role asked for on each try: on the network's own channel this computer owns the group but on the last try;
+/// off it, the TV is asked to own it first, then NetworkManager's intent, then the TV again. A failure is tried again
+/// only when another try may go otherwise.
+#[test]
+fn each_try_asks_for_a_role_and_only_a_group_that_did_not_come_up_is_tried_again() {
+    
+    let tries = |own| (0..3).map(|a| intent_for(own, a)).collect::<Vec<_>>();
+    assert_eq!(tries(true), [14, 14, 0]);
+    assert_eq!(tries(false), [0, 7, 0]);
+    assert!(session::worth_again(
+        "the group with [TV] Samsung 7 Series (50) did not form (FORMATION_FAILED): try again"
+    ));
+    assert!(session::worth_again(
+        "[TV] Samsung 7 Series (50) joined the group but took no address from this computer within 20 s: a firewall"
+    ));
+    assert!(session::worth_again(&nm::failure(0, "TV")));
+    assert!(!session::worth_again("Living room TV refused this computer (Deny on the TV)"));
+    assert!(!session::worth_again(
+        "TV did not let this computer in within 60 s: answer Allow on the TV, then try again"
+    ));
+    assert_eq!(session::ATTEMPTS, 3);
 }

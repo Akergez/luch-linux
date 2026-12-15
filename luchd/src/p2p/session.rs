@@ -41,6 +41,8 @@ pub enum Say {
     Connecting,
     /// This computer's Wi-Fi Direct is not ready (its Wi-Fi reconnecting): waited for, then the show goes on.
     Preparing,
+    /// A try failed halfway (the group did not form, or the TV took no address): another one.
+    Retrying,
 }
 
 impl Say {
@@ -62,6 +64,7 @@ impl Say {
             Say::Allow => "allow",
             Say::Connecting => "connecting",
             Say::Preparing => "preparing",
+            Say::Retrying => "retrying",
         }
     }
 
@@ -73,6 +76,7 @@ impl Say {
             Say::Allow => "Waiting for Allow on the TV",
             Say::Connecting => "Connecting…",
             Say::Preparing => "Wi-Fi Direct on this computer is getting ready…",
+            Say::Retrying => "Trying again…",
         }
     }
 }
@@ -85,8 +89,8 @@ pub fn held() -> Option<String> {
     HELD.lock().unwrap().clone()
 }
 
-/// The radio, held for one session; let go when dropped.
-pub struct Claim(String);
+/// The radio, held for one session; let go when dropped. The sink it is with stays listed meanwhile (`with`).
+pub struct Claim(String, bool);
 
 impl Claim {
     pub fn take(tv: &str) -> Result<Claim, String> {
@@ -97,7 +101,14 @@ impl Claim {
             ));
         }
         *h = Some(tv.to_string());
-        Ok(Claim(tv.to_string()))
+        Ok(Claim(tv.to_string(), false))
+    }
+
+    /// Keeps the sink at `addr` listed while the session lasts (sightings.rs), though no search hears it then.
+    pub fn with(mut self, addr: &str) -> Claim {
+        super::sightings::in_use(Some(addr));
+        self.1 = true;
+        self
     }
 }
 
@@ -106,6 +117,9 @@ impl Drop for Claim {
         let mut h = HELD.lock().unwrap();
         if h.as_deref() == Some(self.0.as_str()) {
             *h = None;
+            if self.1 {
+                super::sightings::in_use(None);
+            }
         }
     }
 }
@@ -152,7 +166,6 @@ pub async fn open(
     ours: &Ours,
     say: &(dyn Fn(Say) + Send + Sync),
 ) -> Result<Opened, String> {
-    let claim = Claim::take(&sink.name)?;
     // Each step said once: "waiting" and "asking" are one thing for the person.
     let last = Mutex::new(None);
     let step = |s: Step| {
@@ -169,15 +182,52 @@ pub async fn open(
         Some(s) => Some(s.quiet().await),
         None => None,
     };
-    let link = p2p.connect(sink, want, &step).await?;
-    let group = match Group::new(p2p.clone(), link.clone(), want.rtsp_port, claim).await {
-        Ok(g) => g,
-        Err(e) => {
-            eprintln!("[luchd] p2p: {}", p2p.close(&link).await);
-            return Err(e);
+    let mut attempt = 0;
+    let group = loop {
+        let claim = Claim::take(&sink.name)?.with(&sink.addr);
+        let want = Want {
+            attempt,
+            ..want.clone()
+        };
+        let tried = match p2p.connect(sink, &want, &step).await {
+            Ok(link) => match Group::new(p2p.clone(), link.clone(), want.rtsp_port, claim).await {
+                Ok(g) => Ok(g),
+                Err(e) => {
+                    eprintln!("[luchd] p2p: {}", p2p.close(&link).await);
+                    Err(e)
+                }
+            },
+            Err(e) => Err(e),
+        };
+        match tried {
+            Ok(g) => break g,
+            Err(e) if attempt + 1 < ATTEMPTS && worth_again(&e) => {
+                attempt += 1;
+                eprintln!("[luchd] p2p: {}: {e}: try {} of {ATTEMPTS}", sink.name, attempt + 1);
+                *last.lock().unwrap() = Some(Say::Retrying);
+                say(Say::Retrying);
+            }
+            Err(e) => return Err(e),
         }
     };
     wfd::open(Box::new(group), ours, &sink.name).await
+}
+
+/// How many times a group is tried before the failure is told.
+pub const ATTEMPTS: u8 = 3;
+
+/// Whether a failed try is worth another: the group did not form or come up, or the TV took no address. Never a
+/// refusal, a PIN, Allow not answered in time, or this computer unable to do it at all.
+pub fn worth_again(e: &str) -> bool {
+    [
+        "did not form",
+        "did not come up",
+        "took no address",
+        "got no address",
+        "did not finish the Wi-Fi Direct handshake",
+    ]
+    .iter()
+    .any(|w| e.contains(w))
 }
 
 /// A group with a TV, as the way to it for the WFD session.
