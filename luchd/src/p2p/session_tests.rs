@@ -303,6 +303,7 @@ fn each_step_has_words_for_the_person() {
         Say::Connecting,
         Say::Preparing,
         Say::Retrying,
+        Say::Restoring,
     ]
     .iter()
     .map(|s| (s.step(), s.words()))
@@ -320,6 +321,7 @@ fn each_step_has_words_for_the_person() {
                 "Wi-Fi Direct on this computer is getting ready…"
             ),
             ("retrying", "Trying again…"),
+            ("restoring", "The connection was lost: restoring…"),
         ]
     );
     assert_eq!(Say::of(Step::Preparing), Say::Preparing);

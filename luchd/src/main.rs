@@ -8470,63 +8470,150 @@ async fn start_miracast_p2p(
         source.to_string(),
     );
     tokio::spawn(async move {
-        let opening = async {
-            let sink = p2p::session::sink_for(&radio, &id, &say).await?;
-            luch_proto::crash::private(&sink.name);
-            p2p::session::open(radio.clone(), &sink, &want, &ours, &say)
-                .await
-                .map(|o| (o, sink))
-        };
-        let opened = tokio::select! {
-            o = opening => o,
-            _ = stop_rx.recv() => Err(tv::wfd::STOPPED.to_string()),
-        };
-        match opened {
-            Ok((o, sink)) => {
-                let _ =
-                    done.send(json!({"step": "on", "say": format!("Showing on {}", sink.name)}));
-                let show = MiracastShow {
-                    row,
-                    address: v4(o.reach.sink()),
-                    source,
-                    kind,
-                    kms,
-                };
-                show.run(st, conn, o, stop_rx, stats).await;
-            }
-            Err(e) => {
-                let e = match &after_mice {
-                    Some(m) if e != tv::wfd::STOPPED => p2p::session::both_failed(m, &e),
-                    _ => e,
-                };
-                // Given up halfway (StopMirror): NetworkManager may hold a connection of ours. (Every other failure
-                // took its group back already; and a group another session holds is never touched.)
-                if e == tv::wfd::STOPPED && p2p::session::held().is_none() {
-                    for g in radio.cleanup(false).await {
-                        eprintln!("[luchd] p2p: ended {g}");
+        // StopMirror reaches the session playing now through `current`; until one plays (and between two, while
+        // the TV is connected again), it ends the attempt.
+        let stopped = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let stop_now = Arc::new(tokio::sync::Notify::new());
+        let current: Arc<std::sync::Mutex<Option<mpsc::Sender<mirror::Ctl>>>> = Arc::default();
+        {
+            let (stopped, stop_now, current) = (stopped.clone(), stop_now.clone(), current.clone());
+            tokio::spawn(async move {
+                loop {
+                    let c = stop_rx.recv().await;
+                    let to = current.lock().unwrap().clone();
+                    match c {
+                        Some(mirror::Ctl::Stop) | None => {
+                            stopped.store(true, std::sync::atomic::Ordering::SeqCst);
+                            stop_now.notify_waiters();
+                            if let Some(to) = to {
+                                let _ = to.send(mirror::Ctl::Stop).await;
+                            }
+                            break;
+                        }
+                        Some(other) => {
+                            if let Some(to) = to {
+                                let _ = to.send(other).await;
+                            }
+                        }
                     }
                 }
-                {
-                    let mut s = st.lock().await;
-                    s.mirrors.remove(&row);
-                    s.stats.remove(&row);
-                    s.sources.remove(&row);
+            });
+        }
+        let is_stopped = || stopped.load(std::sync::atomic::Ordering::SeqCst);
+        let until_stopped = || async {
+            let n = stop_now.notified();
+            tokio::pin!(n);
+            n.as_mut().enable();
+            if !is_stopped() {
+                n.await;
+            }
+        };
+        // Connections again after the way to the TV gave out: a few, counted afresh after a session that played a
+        // while.
+        let mut again = 0;
+        let mut name = id.clone();
+        loop {
+            let opening = async {
+                let sink = p2p::session::sink_for(&radio, &id, &say).await?;
+                luch_proto::crash::private(&sink.name);
+                p2p::session::open(radio.clone(), &sink, &want, &ours, &say)
+                    .await
+                    .map(|o| (o, sink))
+            };
+            let opened = tokio::select! {
+                o = opening => o,
+                _ = until_stopped() => Err(tv::wfd::STOPPED.to_string()),
+            };
+            let e = match opened {
+                Ok((o, sink)) => {
+                    name = sink.name.clone();
+                    let _ = done
+                        .send(json!({"step": "on", "say": format!("Showing on {}", sink.name)}));
+                    let show = MiracastShow {
+                        row: row.clone(),
+                        address: v4(o.reach.sink()),
+                        source: source.clone(),
+                        kind,
+                        kms,
+                    };
+                    let (to, rx) = mpsc::channel(4);
+                    *current.lock().unwrap() = Some(to);
+                    if is_stopped() {
+                        // Stopped while the session opened: it ends at once.
+                        let to = current.lock().unwrap().clone();
+                        if let Some(to) = to {
+                            let _ = to.send(mirror::Ctl::Stop).await;
+                        }
+                    }
+                    let began = Instant::now();
+                    let end = show.play(&conn, o, rx, stats.clone()).await;
+                    *current.lock().unwrap() = None;
+                    match end {
+                        MiracastEnd::Lost(why) if !is_stopped() => {
+                            if began.elapsed() >= PLAYED_A_WHILE {
+                                again = 0;
+                            }
+                            if again < AGAIN {
+                                again += 1;
+                                eprintln!(
+                                    "[luchd] {name}: {why}: connecting again ({again} of {AGAIN})"
+                                );
+                                say(p2p::session::Say::Restoring);
+                                continue;
+                            }
+                            miracast_finish(&st, &conn, &row, &name, &stats, MiracastEnd::Lost(why))
+                                .await;
+                        }
+                        end => miracast_finish(&st, &conn, &row, &name, &stats, end).await,
+                    }
+                    break;
                 }
-                changed(&conn).await;
-                if e == tv::wfd::STOPPED {
-                    // Given up (StopMirror) before the picture came: a move to it hears so at once.
-                    moving::session(&row, json!({"state": "stopped"}));
-                }
-                if e != tv::wfd::STOPPED {
-                    eprintln!("[luchd] miracast over Wi-Fi Direct: {e}");
-                    let _ = done.send(json!({"step": "failed", "reason": e}));
-                    mirror_failed(&conn, &row, &e).await;
+                Err(e) => e,
+            };
+            // A connection again that fails like a first one could go once more.
+            if again > 0 && again < AGAIN && e != tv::wfd::STOPPED && !is_stopped() {
+                again += 1;
+                eprintln!("[luchd] {name}: {e}: connecting again ({again} of {AGAIN})");
+                say(p2p::session::Say::Restoring);
+                tokio::time::sleep(Duration::from_secs(2)).await;
+                continue;
+            }
+            let e = match &after_mice {
+                Some(m) if e != tv::wfd::STOPPED && again == 0 => p2p::session::both_failed(m, &e),
+                _ => e,
+            };
+            // Given up halfway (StopMirror): NetworkManager may hold a connection of ours. (Every other failure
+            // took its group back already; and a group another session holds is never touched.)
+            if e == tv::wfd::STOPPED && p2p::session::held().is_none() {
+                for g in radio.cleanup(false).await {
+                    eprintln!("[luchd] p2p: ended {g}");
                 }
             }
+            {
+                let mut s = st.lock().await;
+                s.mirrors.remove(&row);
+                s.stats.remove(&row);
+                s.sources.remove(&row);
+            }
+            changed(&conn).await;
+            if e == tv::wfd::STOPPED {
+                // Given up (StopMirror) before the picture came: a move to it hears so at once.
+                moving::session(&row, json!({"state": "stopped"}));
+            } else {
+                eprintln!("[luchd] miracast over Wi-Fi Direct: {e}");
+                let _ = done.send(json!({"step": "failed", "reason": e}));
+                mirror_failed(&conn, &row, &e).await;
+            }
+            break;
         }
     });
     Ok(())
 }
+
+/// How many times a Miracast session over Wi-Fi Direct whose way to the TV gave out is connected again by itself.
+const AGAIN: u32 = 3;
+/// A session that played this long has its count of connections again started afresh.
+const PLAYED_A_WHILE: Duration = Duration::from_secs(60);
 
 /// An IPv4 address for mirror.rs' target (unspecified for IPv6, which no Miracast sink uses).
 fn v4(a: std::net::IpAddr) -> std::net::Ipv4Addr {
@@ -8565,6 +8652,19 @@ impl MiracastShow {
         stop_rx: mpsc::Receiver<mirror::Ctl>,
         stats: mirror::Stats,
     ) {
+        let (row, name) = (self.row.clone(), opened.name.clone());
+        let end = self.play(&conn, opened, stop_rx, stats.clone()).await;
+        miracast_finish(&st, &conn, &row, &name, &stats, end).await;
+    }
+
+    /// The session played until either end stopped it; how it ended. Nothing is taken down here (`miracast_finish`).
+    async fn play(
+        self,
+        conn: &Connection,
+        opened: tv::wfd::Opened,
+        stop_rx: mpsc::Receiver<mirror::Ctl>,
+        stats: mirror::Stats,
+    ) -> MiracastEnd {
         let MiracastShow {
             row,
             address,
@@ -8620,38 +8720,68 @@ impl MiracastShow {
         let session = tokio::spawn(tv::wfd::serve(opened, cmd_rx, ev_tx));
         #[cfg(not(test))]
         let res = {
-            let _quiet = quiet_session(&conn).await;
+            let _quiet = quiet_session(conn).await;
             mirror::run(target, cmd_tx, events_rx, stop_rx, stats.clone()).await
         };
         // No screen to capture in the tests: pictures made up, driven the way mirror.rs drives a session.
         #[cfg(test)]
-        let res = tests::fake_capture(target, cmd_tx, events_rx, stop_rx).await;
+        let res = {
+            let _ = (conn, &stats);
+            tests::fake_capture(target, cmd_tx, events_rx, stop_rx).await
+        };
         // The capture is over; the RTSP session ends with it (TEARDOWN, then the link), and says why it ended.
         let why = session.await.unwrap_or_default();
-        {
-            let mut s = st.lock().await;
-            s.last_stats
-                .insert(row.clone(), stats.lock().unwrap().clone());
-            s.mirrors.remove(&row);
-            s.stats.remove(&row);
-            s.sources.remove(&row);
-        }
-        changed(&conn).await;
         match res {
-            Ok(_) if tv::wfd::ordinary_end(&why) => {
-                eprintln!("[luchd] {name}: mirroring ended ({why})")
-            }
-            Ok(_) => {
-                eprintln!("[luchd] {name}: mirroring ended: {why}");
-                mirror_failed(&conn, &row, &why).await;
-            }
+            Ok(_) if tv::wfd::ordinary_end(&why) => MiracastEnd::Ended(why),
+            Ok(_) => MiracastEnd::Lost(why),
             Err(e) => {
-                eprintln!("[luchd] {name}: mirroring failed: {e}");
                 if !e.is_outcome() {
                     luch_proto::crash::error("session", &format!("miracast failed: {e}"));
                 }
-                mirror_failed(&conn, &row, e.text()).await;
+                MiracastEnd::Failed(e.text().to_string())
             }
+        }
+    }
+}
+
+/// How a Miracast session ended.
+#[derive(Debug)]
+enum MiracastEnd {
+    /// Stopped here or on the TV.
+    Ended(String),
+    /// The way to the TV gave out (the group lost, the RTSP connection broken or silent): worth connecting again.
+    Lost(String),
+    /// The capture or the encoder failed.
+    Failed(String),
+}
+
+/// A Miracast session over: its row taken down, and a failure told as MirrorFailed.
+async fn miracast_finish(
+    st: &Shared,
+    conn: &Connection,
+    row: &str,
+    name: &str,
+    stats: &mirror::Stats,
+    end: MiracastEnd,
+) {
+    {
+        let mut s = st.lock().await;
+        s.last_stats
+            .insert(row.to_string(), stats.lock().unwrap().clone());
+        s.mirrors.remove(row);
+        s.stats.remove(row);
+        s.sources.remove(row);
+    }
+    changed(conn).await;
+    match end {
+        MiracastEnd::Ended(why) => eprintln!("[luchd] {name}: mirroring ended ({why})"),
+        MiracastEnd::Lost(why) => {
+            eprintln!("[luchd] {name}: mirroring ended: {why}");
+            mirror_failed(conn, row, &why).await;
+        }
+        MiracastEnd::Failed(e) => {
+            eprintln!("[luchd] {name}: mirroring failed: {e}");
+            mirror_failed(conn, row, &e).await;
         }
     }
 }
@@ -10867,6 +10997,32 @@ mod tests {
             ts.lock().unwrap().errors
         );
         assert_eq!(p2p::busy().as_deref(), Some("p2p-wlan0-0"));
+
+        // The TV leaves the group mid-stream: the session is connected again by itself, said as "restoring", and
+        // no MirrorFailed.
+        r.world.lose_group();
+        fake.until(|s| *s == fake_sink::Seen::Closed).await;
+        let mut fake = st::tv(
+            &r,
+            std::net::Ipv4Addr::new(127, 0, 76, 23),
+            profile("SVDTZ6_5/SEC-UIBC3", SAMSUNG_M3),
+        )
+        .await;
+        let mut again = Vec::new();
+        while again.last().map(String::as_str) != Some("on") {
+            let (id, v) = next(&mut progress).await;
+            assert_eq!(id, samsung);
+            let v: Value = serde_json::from_str(&v).unwrap();
+            again.push(v["step"].as_str().unwrap().to_string());
+        }
+        assert_eq!(again.first().map(String::as_str), Some("restoring"), "{again:?}");
+        fake.until(|s| *s == fake_sink::Seen::Playing).await;
+        assert!(
+            tokio::time::timeout(Duration::from_millis(200), failed.next())
+                .await
+                .is_err(),
+            "a session connected again is no failure"
+        );
 
         // StopMirror: the TEARDOWN, then the group removed.
         call("StopMirror", samsung.clone(), None).await.unwrap();

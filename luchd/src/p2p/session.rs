@@ -43,6 +43,8 @@ pub enum Say {
     Preparing,
     /// A try failed halfway (the group did not form, or the TV took no address): another one.
     Retrying,
+    /// The way to the TV gave out during the session (the group lost, the TV silent): connecting again.
+    Restoring,
 }
 
 impl Say {
@@ -65,6 +67,7 @@ impl Say {
             Say::Connecting => "connecting",
             Say::Preparing => "preparing",
             Say::Retrying => "retrying",
+            Say::Restoring => "restoring",
         }
     }
 
@@ -77,6 +80,7 @@ impl Say {
             Say::Connecting => "Connecting…",
             Say::Preparing => "Wi-Fi Direct on this computer is getting ready…",
             Say::Retrying => "Trying again…",
+            Say::Restoring => "The connection was lost: restoring…",
         }
     }
 }
