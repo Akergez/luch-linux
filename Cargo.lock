@@ -2713,7 +2713,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 
 [[package]]
 name = "luch-gui"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "eframe",
  "egui_kittest",
@@ -2735,14 +2735,14 @@ dependencies = [
 
 [[package]]
 name = "luch-integrations"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "luch-kms"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "cc",
  "libc",
@@ -2751,7 +2751,7 @@ dependencies = [
 
 [[package]]
 name = "luch-latency"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "qrcode",
  "rxing",
@@ -2760,7 +2760,7 @@ dependencies = [
 
 [[package]]
 name = "luch-proto"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "jsonschema",
  "luch-proto",
@@ -2773,7 +2773,7 @@ dependencies = [
 
 [[package]]
 name = "luch-recv"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2794,7 +2794,7 @@ dependencies = [
 
 [[package]]
 name = "luchctl"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "base64 0.22.1",
  "futures-util",
@@ -2807,7 +2807,7 @@ dependencies = [
 
 [[package]]
 name = "luchd"
-version = "0.7.7"
+version = "0.7.8"
 dependencies = [
  "aes",
  "ashpd",

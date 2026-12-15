@@ -1,6 +1,6 @@
 [package]
 name = "luch-kms"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Privileged KMS scanout grabber + VA-API, NVENC or software H.264 encoder for luchd's lowest-latency mode"

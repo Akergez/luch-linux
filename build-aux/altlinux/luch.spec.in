@@ -191,6 +191,11 @@ udevadm trigger --name-match=uinput 2>/dev/null || :
 %_libdir/phosh/plugins/luch-quick-setting.plugin
 
 %changelog
+* Tue Dec 15 2026 Anton Palgunov <toxblh@gmail.com> 0.7.8-alt0.1
+- New version 0.7.8: the ready-made release starts on Ubuntu 22.04,
+  Debian 12, Mint 21 and other systems with glibc 2.35 and GStreamer
+  1.20 (0.7.7 asked for glibc 2.39); install.sh says so on older ones.
+
 * Tue Dec 15 2026 Anton Palgunov <toxblh@gmail.com> 0.7.7-alt0.1
 - New version 0.7.7: a mirror mode for TVs without Luch (least delay,
   balance, quality); 30 fps for a Cast TV that cannot keep up; Miracast
