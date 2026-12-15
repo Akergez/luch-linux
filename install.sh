@@ -117,6 +117,15 @@ if [ "$MODE" = fetch ] && [ "$UNINSTALL" = 0 ]; then
         "Готового Луча для $arch пока нет. Соберите его: git clone $REPO && cd luch-linux && ./install.sh" \
         "Готового Luch для $arch поки немає. Зберіть його: git clone $REPO && cd luch-linux && ./install.sh")" ;;
     esac
+    # The release is built on Ubuntu 22.04 and asks for its glibc (2.35) or newer (ci.yml's GLIBC_MAX): older, or musl
+    # (Alpine, Void's musl), and its programs would not even start ("GLIBC_2.35 not found").
+    glibc=$(getconf GNU_LIBC_VERSION 2>/dev/null | sed -n 's/^glibc //p')
+    case $glibc in
+        2.[0-9] | 2.[0-9].* | 2.[12][0-9] | 2.[12][0-9].* | 2.3[0-4] | 2.3[0-4].* | "")
+            die "$(t "The ready-made Luch needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12, Fedora 36 and later); this system has ${glibc:-no glibc}. Build it here instead: git clone $REPO && cd luch-linux && ./install.sh" \
+                "Готовому Лучу нужна glibc 2.35 или новее (Ubuntu 22.04, Debian 12, Fedora 36 и новее), а здесь ${glibc:-нет glibc}. Соберите его здесь: git clone $REPO && cd luch-linux && ./install.sh" \
+                "Готовому Luch потрібна glibc 2.35 або новіша (Ubuntu 22.04, Debian 12, Fedora 36 і новіші), а тут ${glibc:-немає glibc}. Зберіть його тут: git clone $REPO && cd luch-linux && ./install.sh")" ;;
+    esac
     # The latest release's tag: the page it redirects to (no API, no rate limit), or LUCH_TAG.
     tag=${LUCH_TAG:-}
     if [ -z "$tag" ] && have curl; then

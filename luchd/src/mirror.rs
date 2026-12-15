@@ -4206,13 +4206,22 @@ fn wire(
     } else if let Some(vsink) = vsink {
         let on_gpu = pic.encoding == Encoding::Va;
         let sent = AtomicU64::new(0);
+        // vapostproc only hands out DMA-BUFs to a peer that understands VideoMeta (plane offsets/strides). Answered on
+        // the sink's pad, not with AppSinkCallbacks' propose_allocation: that is GStreamer 1.24's, and the release is
+        // built on Ubuntu 22.04's 1.20 (ci.yml's build). A probe that handles the query answers it, as the callback did.
+        if let Some(pad) = vsink.static_pad("sink") {
+            pad.add_probe(gst::PadProbeType::QUERY_DOWNSTREAM, |_, info| {
+                if let Some(gst::QueryViewMut::Allocation(q)) =
+                    info.query_mut().map(|q| q.view_mut())
+                {
+                    q.add_allocation_meta::<gstreamer_video::VideoMeta>(None);
+                    return gst::PadProbeReturn::Handled;
+                }
+                gst::PadProbeReturn::Ok
+            });
+        }
         vsink.set_callbacks(
             gst_app::AppSinkCallbacks::builder()
-                // vapostproc only hands out DMA-BUFs to a peer that understands VideoMeta (plane offsets/strides).
-                .propose_allocation(|_, query| {
-                    query.add_allocation_meta::<gstreamer_video::VideoMeta>(None);
-                    true
-                })
                 .new_sample(move |s| {
                     // Runs on the capture thread: encode and send right here, no queue in between.
                     let sample = s.pull_sample().map_err(|_| gst::FlowError::Eos)?;

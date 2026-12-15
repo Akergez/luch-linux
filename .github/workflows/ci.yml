@@ -253,6 +253,15 @@ jobs:
           # 64-bit ARM (Raspberry Pi 4/5, Snapdragon laptops, Asahi): the same, without NVENC (FFmpeg's NVENC here
           # is for NVIDIA's x86_64 driver).
           - { arch: aarch64, runner: ubuntu-24.04-arm }
+    # Built on Ubuntu 22.04's glibc (2.35): a program asks for the glibc it was built on or newer, and one built on the
+    # runner's 24.04 (2.39) started on no Debian 12, Ubuntu 22.04 or Mint 21 ("GLIBC_2.39 not found"). The oldest
+    # glibc a release asks for is checked below (GLIBC_MAX) and the install runs on those systems (install's matrix).
+    container: ubuntu:22.04
+    # The container's default shell is sh; the steps are bash (Package's ${GITHUB_REF_NAME//\//-}), without
+    # pipefail as on the runner: "nm | grep -q" ends nm early by design.
+    defaults:
+      run:
+        shell: bash -e {0}
     # luchd's "Send to the developers" and the automatic crash reports of luchd, luchctl and luch-recv (built in with
     # option_env!; empty in forks: the button is hidden and nothing is sent).
     # FFmpeg goes into luchd and luch-kms statically, cut down to the VA-API and (x86_64) NVENC encoders they use and x264
@@ -262,20 +271,34 @@ jobs:
     env:
       LUCH_REPORT_DSN: ${{ secrets.REPORT_DSN }}
       ARCH: ${{ matrix.arch }}
+      GLIBC_MAX: "2.35"
     steps:
       - uses: actions/checkout@v4
       - uses: ./.github/actions/native-deps
         with:
           arch: ${{ matrix.arch }}
+          image: ubuntu-22.04
 
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.arch }}
+          key: ${{ matrix.arch }}-ubuntu-22.04
 
       - name: Build
         run: cargo build --release --locked
+
+      - name: The release asks for no glibc newer than Ubuntu 22.04's
+        run: |
+          bad=0
+          for b in luchd luchctl luch-kms luch-recv luch-gui; do
+            need=$(objdump -T "target/release/$b" | grep -oE 'GLIBC_[0-9]+\.[0-9]+' | sed 's/GLIBC_//' | sort -uV | tail -1)
+            echo "$b: glibc $need"
+            if [ "$(printf '%s\n%s\n' "$need" "$GLIBC_MAX" | sort -V | tail -1)" != "$GLIBC_MAX" ]; then
+              objdump -T "target/release/$b" | grep -E "GLIBC_$need" | head; bad=1
+            fi
+          done
+          exit $bad
 
       - name: The release links no FFmpeg of the system
         run: |
@@ -385,7 +408,8 @@ jobs:
       fail-fast: false
       matrix:
         arch: [x86_64, aarch64]
-        image: ["ubuntu:24.04", "fedora:43", "archlinux:latest", "alt:sisyphus"]
+        # Ubuntu 22.04 and Debian 12: the oldest glibc the release is built for (build's GLIBC_MAX).
+        image: ["ubuntu:22.04", "debian:12", "ubuntu:24.04", "fedora:43", "archlinux:latest", "alt:sisyphus"]
         exclude:
           # Arch Linux's image is x86_64 only (Arch Linux ARM is another project, with no official image).
           - { arch: aarch64, image: "archlinux:latest" }

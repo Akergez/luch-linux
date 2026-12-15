@@ -1,6 +1,6 @@
 [package]
 name = "luchd"
-version = "0.7.7"
+version = "0.7.8"
 edition = "2021"
 license = "GPL-3.0-or-later"
 
@@ -18,7 +18,7 @@ uuid = { version = "1", features = ["v4"] }
 libc = "0.2"
 futures-util = "0.3"
 gstreamer = "0.25.4"
-gstreamer-app = { version = "0.25.2", features = ["v1_24"] }
+gstreamer-app = { version = "0.25.2", features = ["v1_20"] }
 gstreamer-video = "0.25.4"
 gstreamer-base = "0.25.4"
 # An X11 desktop without the ScreenCast portal (x11.rs): its monitors and windows, a click to pick one, XTest for

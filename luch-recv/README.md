@@ -83,7 +83,8 @@ shown) and its own announcement (`txt_of` gives the TXT record). The OBS source
 
 ## Needs
 
-GStreamer 1.24 with `gst-plugins-base` (opus, app, videoconvertscale), `-good` (the sinks), `-bad` (h264parse,
+GStreamer 1.20 or newer (touches of the window reach the shown computer from 1.22) with `gst-plugins-base` (opus, app,
+videoconvert), `-good` (the sinks), `-bad` (h264parse,
 h265parse, av1parse, the `va` and `nvcodec` decoders) and a decoder (`va` or `nvcodec` with the GPU's driver, or
 `gst-libav` and `dav1d` on the processor). Avahi for the announcement; without it senders
 must be given the address (`luchctl add 192.168.1.2`, or the link luch-recv prints at its start).

@@ -88,6 +88,9 @@ pub fn nav(event: &gst::EventRef, size: (u32, u32)) -> Option<Nav> {
         9 => Some(4),
         _ => None,
     };
+    if let Some(t) = touch(event, &f) {
+        return Some(t);
+    }
     Some(match N::parse(event).ok()? {
         N::MouseMove { x, y, .. } => {
             let (x, y) = f(x, y);
@@ -117,31 +120,40 @@ pub fn nav(event: &gst::EventRef, size: (u32, u32)) -> Option<Nav> {
             name: key,
             down: false,
         },
-        N::TouchDown {
-            identifier,
-            x,
-            y,
-            pressure,
-            ..
-        }
-        | N::TouchMotion {
-            identifier,
-            x,
-            y,
-            pressure,
-            ..
-        } => Nav::Touch {
-            id: identifier,
-            at: Some(f(x, y)),
-            pressure,
-        },
-        N::TouchUp { identifier, .. } => Nav::Touch {
-            id: identifier,
-            at: None,
-            pressure: 0.0,
-        },
         _ => return None,
     })
+}
+
+/// A touch of the window, read from the event's structure as GStreamer 1.22 writes it ("touch-down", "touch-motion",
+/// "touch-up"): the release is built on Ubuntu 22.04's GStreamer 1.20 (ci.yml's build), whose bindings have no
+/// touch events, and runs on newer ones, whose sinks send them. Under 1.20 no sink sends any.
+#[cfg(feature = "gst")]
+fn touch(event: &gst::EventRef, f: &dyn Fn(f64, f64) -> (f64, f64)) -> Option<Nav> {
+    let s = event.structure()?;
+    if s.name() != "application/x-gst-navigation" {
+        return None;
+    }
+    let kind = s.get::<&str>("event").ok()?;
+    let id = s.get::<u32>("identifier").ok()?;
+    let at = |s: &gst::StructureRef| {
+        Some(f(
+            s.get::<f64>("pointer_x").ok()?,
+            s.get::<f64>("pointer_y").ok()?,
+        ))
+    };
+    match kind {
+        "touch-down" | "touch-motion" => Some(Nav::Touch {
+            id,
+            at: Some(at(s)?),
+            pressure: s.get::<f64>("pressure").unwrap_or(0.0),
+        }),
+        "touch-up" => Some(Nav::Touch {
+            id,
+            at: None,
+            pressure: 0.0,
+        }),
+        _ => None,
+    }
 }
 
 /// The Linux evdev code of the key an X keysym name stands for, on a US layout (a shifted symbol is its key's).
@@ -665,13 +677,42 @@ mod tests {
                 down: true
             })
         );
-        let e = N::new_touch_down(7, 0.0, 1080.0, 0.5).build();
+        // As GStreamer 1.22's gst_navigation_event_new_touch_down/_up write them (the bindings built on 1.20 have
+        // neither).
+        let touch = |kind: &str, x: f64, y: f64| {
+            let mut b = gst::Structure::builder("application/x-gst-navigation")
+                .field("event", kind)
+                .field("identifier", 7u32);
+            if kind != "touch-up" {
+                b = b
+                    .field("pointer_x", x)
+                    .field("pointer_y", y)
+                    .field("pressure", 0.5f64);
+            }
+            gst::event::Navigation::new(b.build())
+        };
         assert_eq!(
-            nav(&e, size),
+            nav(&touch("touch-down", 0.0, 1080.0), size),
             Some(Nav::Touch {
                 id: 7,
                 at: Some((0.0, 1.0)),
                 pressure: 0.5
+            })
+        );
+        assert_eq!(
+            nav(&touch("touch-motion", 960.0, 540.0), size),
+            Some(Nav::Touch {
+                id: 7,
+                at: Some((0.5, 0.5)),
+                pressure: 0.5
+            })
+        );
+        assert_eq!(
+            nav(&touch("touch-up", 0.0, 0.0), size),
+            Some(Nav::Touch {
+                id: 7,
+                at: None,
+                pressure: 0.0
             })
         );
     }

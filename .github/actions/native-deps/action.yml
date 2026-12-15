@@ -6,14 +6,24 @@ inputs:
   arch:
     description: x86_64 or aarch64
     required: true
+  image:
+    description: >-
+      The container the job runs in, or "runner" on the runner itself: FFmpeg's cache is kept per system, as a static
+      library built on a newer glibc asks the newer glibc of every machine it runs on.
+    default: runner
 runs:
   using: composite
   steps:
     - name: Build dependencies
       shell: bash
       run: |
-        sudo apt-get update
-        sudo apt-get install -y --no-install-recommends build-essential pkg-config \
+        # The workspace as this system sees it: in a container, the github.workspace of ci.yml is the runner's path.
+        echo "PKG_CONFIG_PATH=$GITHUB_WORKSPACE/ffmpeg-static/lib/pkgconfig" >> "$GITHUB_ENV"
+        # As root in a container (the release build, on an older glibc): no sudo there.
+        sudo=""; [ "$(id -u)" = 0 ] || sudo=sudo
+        export DEBIAN_FRONTEND=noninteractive
+        $sudo apt-get update
+        $sudo apt-get install -y --no-install-recommends build-essential pkg-config git curl ca-certificates xz-utils zip \
           libva-dev libdrm-dev libegl-dev libgles-dev libegl-mesa0 libgles2 libgl1-mesa-dri \
           libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-plugins-base nasm zlib1g-dev
 
@@ -21,7 +31,7 @@ runs:
       id: ffmpeg
       with:
         path: ffmpeg-static
-        key: ffmpeg-${{ env.FFMPEG }}-${{ inputs.arch }}-vaapi-nvenc-aac-x264-conv-static-7
+        key: ffmpeg-${{ env.FFMPEG }}-${{ inputs.arch }}-${{ inputs.image }}-vaapi-nvenc-aac-x264-conv-static-7
 
     - name: FFmpeg, static and minimal
       if: steps.ffmpeg.outputs.cache-hit != 'true'
