@@ -175,6 +175,15 @@ test('watching the TV has words in every language', () => {
     for (const w of words) assert.doesNotMatch(w, /battery|батаре/i, w);
 });
 
+test('the mirror mode has its three choices, auto shown as the balance, and luchd takes each', () => {
+    assert.equal([...ext.matchAll(/mirrorModes: \{latency: /g)].length, 3);
+    assert.match(ext, /for \(const each of \['latency', 'balance', 'quality'\]\)/);
+    assert.match(ext, /mirrorMode === 'auto' \? 'balance'/);
+    assert.match(ext, /<property name="DefaultMirrorMode" type="s" access="readwrite"\/>/);
+    const modes = readFileSync(new URL('../../luchd/src/modes.rs', import.meta.url), 'utf8');
+    assert.match(modes, /CHOICES: \[&str; 4\] = \["auto", "latency", "balance", "quality"\]/);
+});
+
 test('the sound format has its three choices in every language, and luchd takes each', () => {
     for (const lang of [...ext.matchAll(/soundFormats: \{auto: '([^']+)', opus: '([^']+)', pcm: '([^']+)'\}/g)])
         assert.ok(lang[2].startsWith('Opus') && lang[3].startsWith('PCM'), lang[0]);

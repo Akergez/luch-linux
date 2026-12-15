@@ -58,6 +58,21 @@ pub fn load() -> Map<String, Value> {
     file().map(|f| load_from(&f)).unwrap_or_default()
 }
 
+/// ForgetKnown: a receiver no longer listed as known (and so not offered to turn on); whether it was.
+pub fn forget(id: &str) -> Result<bool, String> {
+    let f = file().map_err(|e| e.to_string())?;
+    Ok(forget_in(&f, id))
+}
+
+fn forget_in(path: &Path, id: &str) -> bool {
+    let mut all = load_from(path);
+    let was = all.remove(id).is_some();
+    if was {
+        save_to(path, &all);
+    }
+    was
+}
+
 /// Notes a receiver luchd has just talked to: its name, model, address and, from the ARP table, its MAC and the
 /// network it is on.
 pub fn remember(id: &str, name: &str, model: &str, address: &str) {
@@ -622,6 +637,20 @@ async fn learn_on(sys: &Connection, secs: u64) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ForgetKnown takes one receiver out of known.json and leaves the others; one not there is said to be so.
+    #[test]
+    fn a_receiver_forgotten_is_known_no_more() {
+        let dir = std::env::temp_dir().join(format!("luch-known-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("known.json");
+        std::fs::write(&f, r#"{"a":{"name":"A"},"b":{"name":"B"}}"#).unwrap();
+        assert!(forget_in(&f, "a"));
+        assert!(!forget_in(&f, "a"));
+        let left = load_from(&f);
+        assert_eq!(left.keys().collect::<Vec<_>>(), ["b"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn macs_parse_and_print() {

@@ -75,13 +75,14 @@ test('the menus have the same words in every language', () => {
     const keys = t => Object.keys(t).sort();
     for (const t of [ru, uk]) {
         assert.deepEqual(keys(t), keys(en));
-        for (const table of ['quietModes', 'soundFormats', 'rungs', 'directSteps', 'mirrorSteps'])
+        for (const table of ['quietModes', 'soundFormats', 'mirrorModes', 'rungs', 'directSteps', 'mirrorSteps'])
             assert.deepEqual(keys(t[table]), keys(en[table]), table);
     }
     // luchd's steps of a show over Wi-Fi Direct (p2p/session.rs Say), each in the row.
     assert.deepEqual(keys(en.mirrorSteps), ['allow', 'asking', 'connecting', 'looking', 'preparing', 'restoring', 'retrying', 'switching']);
     assert.deepEqual(keys(uk.moveReasons), keys(ru.moveReasons));
     assert.deepEqual(keys(en.quietModes), ['ask', 'off', 'on']);
+    assert.deepEqual(keys(en.mirrorModes), ['balance', 'latency', 'quality']);
 });
 
 test('the ways to show the screen speak no jargon', () => {

@@ -46,6 +46,9 @@ trait Luch1 {
     fn set_audio(&self, id: &str, mode: &str) -> zbus::Result<()>;
     fn set_audio_format(&self, id: &str, format: &str) -> zbus::Result<()>;
     fn get_audio_format(&self, id: &str) -> zbus::Result<String>;
+    fn set_mirror_mode(&self, id: &str, mode: &str) -> zbus::Result<()>;
+    fn get_mirror_mode(&self, id: &str) -> zbus::Result<String>;
+    fn forget_known(&self, id: &str) -> zbus::Result<()>;
     #[zbus(property)]
     fn default_audio_format(&self) -> zbus::Result<String>;
     #[zbus(property)]
@@ -155,7 +158,7 @@ trait Luch1 {
 
 const USAGE: &str = "usage: luchctl [--pick] [list | levels | refresh | find [auto|all|mdns,scan,ble,sound,qr,direct,miracast] | add <link|host[:port]> | connect [r] | disconnect [r] | mirror [r] [fast|monitor[:NAME]|window[:XID]|virtual] [--way airplay|cast|...] | screens | stop [r] | stats [r] | watch | id
                 | direct [r] | direct off
-                | info [r] | audio [r] auto|on|off|sync | audio format [auto|opus|pcm [r]|default <r>] | reports | report <n> [open|dismiss] | reports auto [on|off]
+                | info [r] | audio [r] auto|on|off|sync | audio format [auto|opus|pcm [r]|default <r>] | mode [auto|latency|balance|quality [r]] | known forget <r> | reports | report <n> [open|dismiss] | reports auto [on|off]
                 | report [--keep-names] [--send] [--join <report id>] [--file <path>]... [what happened] | reports tv
                 | known | wake [r] | wake <r> learn | wake <r> mac|ble <value>|off | sleep [r]
                 | cast [r] <file|link>... [--title T] [--start m:ss] [--sub file] [--relay] [--paused] [--way kind] [--interval s]
@@ -205,6 +208,10 @@ const USAGE: &str = "usage: luchctl [--pick] [list | levels | refresh | find [au
        next slide, notes, timer; the mouse is a laser pointer, dragging draws, a clicker turns the slides)
        audio format: the sound as Opus (small) or raw PCM (no codec, about 1.5 Mbit/s); auto: the receiver's own
        order. Alone it is the one for every receiver; with a receiver, that one's own (default: back to the one for all)
+       mode: what mirroring to a TV without Luch (Cast, Miracast) leans to: latency (the least delay: Full HD, the
+       shortest buffer), quality (4K where the TV takes it, a longer buffer, always 60 fps) or balance; auto is the
+       balance. Alone it is the one for every TV; with a receiver, that one's own
+       known forget: luchd forgets a receiver it has talked to (no longer offered to turn on); its pairing stays
        quiet: hide notification banners while presenting or mirroring (ask: the GNOME extension asks once)
        watch-device: watch the TV's heat (off by default): on, a hot TV shows a badge over the picture
        from the next mirroring on
@@ -246,6 +253,7 @@ const LAB_STEPS: &str =
 
 const AUDIO: [&str; 4] = ["auto", "on", "off", "sync"];
 const FORMATS: [&str; 3] = ["auto", "opus", "pcm"];
+const MODES: [&str; 4] = ["auto", "latency", "balance", "quality"];
 
 const SOURCES: [&str; 5] = ["fast", "monitor", "window", "virtual", "audio"];
 
@@ -1219,6 +1227,32 @@ async fn run(args: &[String]) -> Result<(), String> {
             return Err(
                 "audio format auto|opus|pcm [receiver], or audio format default <receiver>".into(),
             )
+        }
+        ["mode"] => {
+            println!(
+                "mirror mode for every TV: {}",
+                p.get_mirror_mode("").await.map_err(e)?
+            );
+            for (id, name, ..) in p.receivers().await.map_err(e)? {
+                let own = p.get_mirror_mode(&id).await.map_err(e)?;
+                println!("  {name}: {own}");
+            }
+        }
+        ["mode", m] if MODES.contains(m) => p.set_mirror_mode("", m).await.map_err(e)?,
+        ["mode", m, key] if MODES.contains(m) => p
+            .set_mirror_mode(&find_id(&p, Some(key)).await?, m)
+            .await
+            .map_err(e)?,
+        ["mode", ..] => return Err("mode auto|latency|balance|quality [receiver]".into()),
+        ["known", "forget", key] => {
+            let (all, one) = known(&p, Some(key)).await?;
+            let r = need_one(one, &all)?;
+            let id = r["id"].as_str().unwrap_or(key);
+            p.forget_known(id).await.map_err(e)?;
+            println!(
+                "{} forgotten: no longer offered to turn on",
+                r["name"].as_str().unwrap_or(id)
+            );
         }
         ["audio", mode] if AUDIO.contains(mode) => p
             .set_audio(&find_id(&p, None).await?, mode)
@@ -3046,6 +3080,28 @@ mod tests {
             self.formats.lock().unwrap().push((id, format));
         }
 
+        async fn set_mirror_mode(&self, id: String, mode: String) {
+            self.formats
+                .lock()
+                .unwrap()
+                .push((format!("mode {id}"), mode));
+        }
+
+        async fn get_mirror_mode(&self, id: String) -> String {
+            let f = self.formats.lock().unwrap();
+            f.iter()
+                .rev()
+                .find(|(i, _)| *i == format!("mode {id}"))
+                .map_or("auto".into(), |(_, m)| m.clone())
+        }
+
+        async fn forget_known(&self, id: String) {
+            self.formats
+                .lock()
+                .unwrap()
+                .push((format!("forget {id}"), String::new()));
+        }
+
         async fn get_audio_format(&self, id: String) -> String {
             let f = self.formats.lock().unwrap();
             f.iter()
@@ -3070,6 +3126,10 @@ mod tests {
             } else {
                 "{}".into()
             }
+        }
+
+        async fn known(&self) -> String {
+            r#"[{"id":"tv","name":"TV"},{"id":"bedroom","name":"Bedroom TV"}]"#.into()
         }
 
         async fn receivers(&self) -> Vec<ReceiverRow> {
@@ -3436,6 +3496,42 @@ mod tests {
         assert_eq!(
             formats.lock().unwrap().as_slice(),
             [set("", "pcm"), set("tv", "opus"), set("tv", "default")]
+        );
+    }
+
+    /// `luchctl mode`: alone the one for every TV and each one's, with a word the one for all, with a receiver its
+    /// own; a word it does not know is refused before luchd is asked.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_mirror_mode_is_set_for_all_or_for_one() {
+        let _bus = BUS_NAME.lock().await;
+        let fake = FakeLuchd::new(false);
+        let set = fake.formats.clone();
+        let Some(_server) = serve(fake).await else {
+            return;
+        };
+        let luchctl = |args: &[&str]| {
+            let args: Vec<String> = args.iter().map(|a| a.to_string()).collect();
+            async move {
+                tokio::time::timeout(std::time::Duration::from_secs(10), run(&args))
+                    .await
+                    .unwrap()
+            }
+        };
+        luchctl(&["mode", "latency"]).await.unwrap();
+        luchctl(&["mode", "quality", "TV"]).await.unwrap();
+        luchctl(&["mode"]).await.unwrap();
+        assert!(luchctl(&["mode", "fast"]).await.is_err());
+        // `known forget`: by name, as Known lists it; one luchd never talked to is not asked about.
+        luchctl(&["known", "forget", "bedroom tv"]).await.unwrap();
+        assert!(luchctl(&["known", "forget", "kitchen"]).await.is_err());
+        let s = |i: &str, f: &str| (i.to_string(), f.to_string());
+        assert_eq!(
+            set.lock().unwrap().as_slice(),
+            [
+                s("mode ", "latency"),
+                s("mode tv", "quality"),
+                s("forget bedroom", "")
+            ]
         );
     }
 

@@ -69,6 +69,7 @@ const IFACE = `<node>
     <property name="WebUrl" type="s" access="read"/>
     <property name="Quiet" type="s" access="readwrite"/>
     <property name="DefaultAudioFormat" type="s" access="readwrite"/>
+    <property name="DefaultMirrorMode" type="s" access="readwrite"/>
     <property name="WatchDevice" type="b" access="readwrite"/>
     <property name="LocalInStep" type="b" access="readwrite"/>
     <property name="Update" type="s" access="read"/>
@@ -140,6 +141,8 @@ const T = LANG === 'ru' ? {
     quietModes: {ask: 'Спросить при первом показе', on: 'Всегда', off: 'Никогда'},
     soundFormat: 'Формат звука:',
     soundFormats: {auto: 'Авто (как просит приёмник)', opus: 'Opus (сжатый)', pcm: 'PCM (без сжатия)'},
+    mirrorMode: 'Повтор экрана на ТВ без Луча:',
+    mirrorModes: {latency: 'Минимальная задержка', balance: 'Баланс', quality: 'Качество'},
     quietTitle: 'Скрыть уведомления на время показа?',
     quietBody: 'Их увидят все, кто смотрит на экран. Ответ запомнится до выхода из сеанса.',
     quietHide: 'Скрыть',
@@ -248,6 +251,8 @@ const T = LANG === 'ru' ? {
     quietModes: {ask: 'Запитати під час першого показу', on: 'Завжди', off: 'Ніколи'},
     soundFormat: 'Формат звуку:',
     soundFormats: {auto: 'Авто (як просить приймач)', opus: 'Opus (стиснений)', pcm: 'PCM (без стиснення)'},
+    mirrorMode: 'Повтор екрана на ТВ без Луча:',
+    mirrorModes: {latency: 'Мінімальна затримка', balance: 'Баланс', quality: 'Якість'},
     quietTitle: 'Приховати сповіщення на час показу?',
     quietBody: 'Їх побачать усі, хто дивиться на екран. Відповідь запам’ятається до виходу з сеансу.',
     quietHide: 'Приховати',
@@ -356,6 +361,8 @@ const T = LANG === 'ru' ? {
     quietModes: {ask: 'Ask the first time', on: 'Always', off: 'Never'},
     soundFormat: 'Sound format:',
     soundFormats: {auto: 'Auto (as the receiver asks)', opus: 'Opus (compressed)', pcm: 'PCM (uncompressed)'},
+    mirrorMode: 'Mirroring to TVs without Luch:',
+    mirrorModes: {latency: 'Least delay', balance: 'Balance', quality: 'Quality'},
     quietTitle: 'Hide notifications while presenting?',
     quietBody: 'Everyone looking at the screen would see them. The answer holds until you log out.',
     quietHide: 'Hide them',
@@ -1517,11 +1524,12 @@ class LuchToggle extends QuickMenuToggle {
         // The settings and the rarely used, out of the way: do not disturb, watching the TV, the web receiver's address.
         const mode = this._proxy?.Quiet;
         const format = this._proxy?.DefaultAudioFormat; // null from a luchd without it
+        const mirrorMode = this._proxy?.DefaultMirrorMode; // null from a luchd without it
         const watch = this._proxy?.WatchDevice; // null from a luchd without it
         const url = this._proxy?.WebUrl ?? '';
         const receiving = this._receiving;
         const checkUpdates = this._proxy?.UpdateCheck; // null from a luchd without updates
-        if (mode || format || typeof watch === 'boolean' || url || receiving !== null ||
+        if (mode || format || mirrorMode || typeof watch === 'boolean' || url || receiving !== null ||
             typeof checkUpdates === 'boolean') {
             const more = new PopupMenu.PopupSubMenuMenuItem(T.more, true);
             more.icon.icon_name = 'view-more-symbolic';
@@ -1554,6 +1562,20 @@ class LuchToggle extends QuickMenuToggle {
                         this._proxy.DefaultAudioFormat = each;
                     });
                     item.setOrnament(each === format ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
+                }
+            }
+            // What mirroring to a Cast or Miracast TV leans to (`luchctl mode <m> <r>` for one TV); auto is the
+            // balance, shown as it.
+            if (mirrorMode) {
+                if (mode || format)
+                    more.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+                more.menu.addMenuItem(new PopupMenu.PopupMenuItem(T.mirrorMode, {reactive: false}));
+                const now = mirrorMode === 'auto' ? 'balance' : mirrorMode;
+                for (const each of ['latency', 'balance', 'quality']) {
+                    const item = more.menu.addAction(T.mirrorModes[each], () => {
+                        this._proxy.DefaultMirrorMode = each;
+                    });
+                    item.setOrnament(each === now ? PopupMenu.Ornament.DOT : PopupMenu.Ornament.NONE);
                 }
             }
             // Off by default: a hot TV then shows no badge over the picture (PROTOCOL.md 5); from the next start on.

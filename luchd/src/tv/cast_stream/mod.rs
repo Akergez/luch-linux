@@ -57,12 +57,12 @@ static START_DELAY: AtomicU16 = AtomicU16::new(0);
 
 /// The playout delay a new session starts at (ms): `LUCH_CAST_DELAY_MS`, else the last `set_start_delay`, else
 /// DEFAULT_DELAY_MS.
-pub fn start_delay() -> u16 {
+pub fn start_delay_or(default: u16) -> u16 {
     std::env::var("LUCH_CAST_DELAY_MS")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
         .or(Some(START_DELAY.load(Ordering::Relaxed)).filter(|d| *d > 0))
-        .unwrap_or(DEFAULT_DELAY_MS)
+        .unwrap_or(default)
         .clamp(1, offer::MAX_DELAY_MS)
 }
 
@@ -89,6 +89,8 @@ pub struct Media {
     pub audio: Option<Arc<Stream>>,
     /// The sound's codec: "audio/opus" (it takes Opus frames) or "audio/aac" (it takes PCM and encodes it).
     pub sound: Option<&'static str>,
+    /// The pictures a second offered (the capture keeps to it).
+    pub fps: u32,
 }
 
 impl Media {
@@ -348,6 +350,7 @@ async fn negotiate(
     let media = Media {
         video: video.map(open).transpose()?,
         sound: sound.filter(|_| audio.is_some()),
+        fps: want.fps,
         audio,
     };
     sender::spawn_reader(sock, media.all().map(Arc::downgrade).collect());

@@ -1397,24 +1397,29 @@ fn recording_cast() -> bool {
 
 /// From `pactl list source-outputs`: the source of each recording stream of process `pid`.
 fn list_sources_of(list: &str, pid: u32) -> Vec<String> {
+    outputs_of(list, pid).into_iter().map(|(_, s)| s).collect()
+}
+
+/// From `pactl list source-outputs`: each recording stream of process `pid`, (its number, its source's).
+fn outputs_of(list: &str, pid: u32) -> Vec<(String, String)> {
     let ours = format!("application.process.id = \"{pid}\"");
     let mut out = Vec::new();
-    let mut cur: Option<(Option<String>, bool)> = None;
-    let mut flush = |c: Option<(Option<String>, bool)>| {
-        if let Some((Some(src), true)) = c {
-            out.push(src);
+    let mut cur: Option<(String, Option<String>, bool)> = None;
+    let mut flush = |c: Option<(String, Option<String>, bool)>| {
+        if let Some((n, Some(src), true)) = c {
+            out.push((n, src));
         }
     };
     for line in list.lines() {
         let l = line.trim();
-        if l.starts_with("Source Output #") {
+        if let Some(n) = l.strip_prefix("Source Output #") {
             flush(cur.take());
-            cur = Some((None, false));
+            cur = Some((n.trim().to_string(), None, false));
         } else if let Some(c) = cur.as_mut() {
             if let Some(src) = l.strip_prefix("Source: ") {
-                c.0 = Some(src.trim().to_string());
+                c.1 = Some(src.trim().to_string());
             } else if l == ours {
-                c.1 = true;
+                c.2 = true;
             }
         }
     }
@@ -1422,15 +1427,82 @@ fn list_sources_of(list: &str, pid: u32) -> Vec<String> {
     out
 }
 
+/// Of luchd's recording streams (`ours`: number, source), those to move to `want` (the new default output's monitor):
+/// each recording another output's monitor. The null sink's is never moved (a show records it on purpose), nor
+/// anything that is not a monitor.
+fn to_follow(
+    ours: &[(String, String)],
+    names: &std::collections::HashMap<String, String>,
+    want: &str,
+) -> Vec<String> {
+    let cast = format!("{CAST_SINK}.monitor");
+    ours.iter()
+        .filter(|(_, src)| {
+            src != want
+                && names
+                    .get(src)
+                    .is_some_and(|n| n.ends_with(".monitor") && *n != cast)
+        })
+        .map(|(n, _)| n.clone())
+        .collect()
+}
+
+/// The default output changed while luchd records an output (a Bluetooth headset came back and the session manager
+/// made it the default, or the person chose another): the sound went there, and a recording left on the old output's
+/// monitor would send the TV silence for the rest of the show. It is moved to the new one's.
+fn follow_default_monitor() {
+    let Some(def) = pactl(&["get-default-sink"]).filter(|d| !d.is_empty() && d != CAST_SINK) else {
+        return;
+    };
+    let list = pactl(&["list", "source-outputs"]).unwrap_or_default();
+    let ours = outputs_of(&list, std::process::id());
+    if ours.is_empty() {
+        return;
+    }
+    let names: std::collections::HashMap<String, String> = pactl(&["list", "short", "sources"])
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let mut c = l.split('\t');
+            Some((c.next()?.to_string(), c.next()?.to_string()))
+        })
+        .collect();
+    let monitor = format!("{def}.monitor");
+    let Some(want) = names
+        .iter()
+        .find(|(_, n)| **n == monitor)
+        .map(|(i, _)| i.clone())
+    else {
+        return;
+    };
+    for n in to_follow(&ours, &names, &want) {
+        if pactl(&["move-source-output", &n, &monitor]).is_some() {
+            eprintln!("[luchd] sound: output {def} is the default now: recording it");
+        }
+    }
+}
+
 /// The default output changed (`pactl subscribe`): until the session's next tick follows it, the branch is quiet,
 /// since its output may be the one recorded now.
+///
+/// Without a group in step, the change is followed at once: with the null sink there (this computer silent while
+/// it shows), the new output is the one put back at the end and the null sink the default again, its streams on it;
+/// without it, luchd's recording moves to the new output's monitor (follow_default_monitor).
 pub fn output_changed() {
-    if MUTE.lock().unwrap().is_some()
-        && in_step_wanted()
-        && pactl(&["get-default-sink"]).is_some_and(|d| d != CAST_SINK)
     {
-        crate::in_step::silence_all();
+        let mut m = MUTE.lock().unwrap();
+        if let Some(mute) = m.as_mut() {
+            if pactl(&["get-default-sink"]).is_some_and(|d| d != CAST_SINK) {
+                if in_step_wanted() {
+                    crate::in_step::silence_all();
+                } else {
+                    mute.follow_choice();
+                }
+            }
+            return;
+        }
     }
+    follow_default_monitor();
 }
 
 /// The output whose volume the keys move while a group plays here in step: the keys change the null sink (the
@@ -4762,6 +4834,10 @@ fn kms_options(pic: &Picture) -> String {
             pic.fps
         );
     }
+    // A rate below the full one (a Cast TV noted dropping frames at 60): luch-kms keeps to it.
+    if !pic.steady && pic.fps < FPS {
+        opts += &format!(" --max-fps {}", pic.fps);
+    }
     // Only for the CPU's rung: an older `luch-kms --serve` refuses what it does not know.
     if pic.encoding != Encoding::Va {
         opts += " --encode cpu";
@@ -5761,7 +5837,12 @@ pub async fn run(
                     kbps,
                     profile: t.sink.as_ref().and_then(|s| s.profile),
                     steady: t.sink.is_some(),
-                    fps: t.sink.as_ref().map_or(FPS, |s| s.fps),
+                    fps: t
+                        .sink
+                        .as_ref()
+                        .map(|s| s.fps)
+                        .or(t.cast.as_ref().map(|c| c.fps))
+                        .unwrap_or(FPS),
                     encoding,
                 };
                 luch_proto::crash::set_tag("codec", codec);
@@ -8230,6 +8311,30 @@ mod tests {
         assert!(list_sources_of(list, 1).is_empty());
     }
 
+    /// The headset came back and is the default: luchd's recording of the laptop's speakers' monitor moves there;
+    /// one of the null sink, or of a microphone, stays.
+    #[test]
+    fn a_recording_follows_the_new_default_output() {
+        let list = "Source Output #10\n\tSource: 90\n\tProperties:\n\t\tapplication.process.id = \"4242\"\n\
+                    Source Output #12\n\tSource: 91\n\tProperties:\n\t\tapplication.process.id = \"4242\"\n\
+                    Source Output #13\n\tSource: 92\n\tProperties:\n\t\tapplication.process.id = \"4242\"\n\
+                    Source Output #11\n\tSource: 90\n\tProperties:\n\t\tapplication.process.id = \"9\"\n";
+        let ours = outputs_of(list, 4242);
+        assert_eq!(ours.len(), 3);
+        assert_eq!(ours[0], ("10".to_string(), "90".to_string()));
+        let names: std::collections::HashMap<String, String> = [
+            ("90", "alsa_output.pci.analog-stereo.monitor"),
+            ("91", "luch_cast.monitor"),
+            ("92", "alsa_input.pci.analog-stereo"),
+            ("95", "bluez_output.AA_BB.1.monitor"),
+        ]
+        .into_iter()
+        .map(|(a, b)| (a.to_string(), b.to_string()))
+        .collect();
+        assert_eq!(to_follow(&ours, &names, "95"), ["10"]);
+        assert!(to_follow(&ours, &names, "90").is_empty(), "on it already");
+    }
+
     #[test]
     fn frame_is_sharded_and_reassembles() {
         let rx = UdpSocket::bind("127.0.0.1:0").unwrap();
@@ -9704,9 +9809,7 @@ mod tests {
             "fakesrc ! capsfilter name=vapostproc7 caps=\"{amd}\" ! {} ! appsink name=v",
             va_caps("{\"NV12:0x0\"}", 1920, 1080)
         );
-        let e = gst::parse::launch(&old)
-            .err()
-            .expect("NV12:0x0 must not link");
+        let e = gst::parse::launch(&old).expect_err("NV12:0x0 must not link");
         assert!(
             e.to_string().contains("could not link vapostproc7 to v"),
             "{e}"

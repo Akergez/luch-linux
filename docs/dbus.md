@@ -695,12 +695,33 @@ nowhere and not kept), once per report id and at most 5 per TV in 10 minutes; no
 "The TV <name> is reporting a problem: describe it here" with "Describe it" (`OpenReport`). Nothing leaves this
 computer unless the person sends that report. `luchctl reports tv` lists them, `luchctl report --join <id>` joins.
 
+### `SetMirrorMode(s id, s mode)` / `GetMirrorMode(s id) → s`, property `DefaultMirrorMode` (s, read-write)
+
+What the next show to a TV without Luch leans to, remembered in `~/.config/luch/mirror-mode`. `DefaultMirrorMode`
+(or `id` "") is the one for every TV; `SetMirrorMode` gives one TV its own, and `GetMirrorMode` says the one a TV's
+next show takes.
+
+| `mode` | Miracast | Google Cast |
+|--------|----------|-------------|
+| `latency` | Full HD at most | the TV asked for a 40 ms playout delay |
+| `balance` (and `auto`, the default) | 4K (H.265, R2 sinks) only for a screen here bigger than 1920x1200 | 100 ms |
+| `quality` | 4K wherever the sink and the GPU take it | 250 ms, and always 60 fps |
+
+A Cast TV that drops more than 5% of the frames in the first minute at 60 fps (a TCL's Cast on Android 9 dropped
+18%) is noted in `~/.config/luch/mirror-fps` and gets 30 pictures a second from its next show on, but with
+`quality`; `Stats` says `fps_next` then. The picture's size is never lowered for it. `ForgetKnown` forgets the note.
+
 ### `Known() → s`
 
 Every receiver luchd has connected to (kept in `~/.config/luch/known.json`), as a JSON array: `id`, `name`, `model`,
 `address`, `seen` (unix time of the last connection), `mac` and `ble` when known, `online` (on the LAN now), `wake`
 (the ways it can be turned on: `wol`, `ble`) and `hint` when it needs something first (an XGIMI without a learned
 remote signal).
+
+### `ForgetKnown(s id)`
+
+Takes a receiver out of `Known` (no longer offered to turn on) and forgets what was noted about it (a Cast TV noted
+for 30 fps). Its pairing stays: that is `Forget`. `luchctl known forget <receiver>`.
 
 ### `Wake(s id) → s`
 
@@ -959,6 +980,12 @@ words}` ("MICE didn't answer, trying Wi-Fi Direct…", "Wi-Fi Direct on this com
 the TV…", "Asking the TV…", "Waiting for Allow on the TV", "Connecting…"), then `{"step": "on", "say"}` or `{"step":
 "failed", "reason"}`. The same step is in `Stats` meanwhile. luchctl prints the words; the GNOME menu shows them in the
 row and tells the TV's Allow.
+
+A try that fails halfway (the group did not form, the TV took no address) is tried again, up to three in all, each
+asking the TV for the other role first: `"retrying"` ("Trying again…"). A show whose way to the TV gives out while it
+plays (the group lost, the RTSP connection broken or silent) is connected again by itself, up to three times (counted
+afresh after a minute of play): `"restoring"` ("The connection was lost: restoring…"), the steps again, then `"on"`.
+Only when that does not take is it `MirrorFailed`.
 
 ### `LevelsChanged(s id, s levels)`
 

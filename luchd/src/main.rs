@@ -31,6 +31,7 @@ mod levels;
 mod limits;
 mod log;
 mod mirror;
+mod modes;
 mod moving;
 mod mpris;
 mod nav;
@@ -996,6 +997,17 @@ impl Luch {
         }
     }
 
+    /// Forgets a receiver Known lists (`id`): no longer offered to turn on, and what was noted about it (a TV
+    /// noted for 30 pictures a second) is gone. Its pairing stays (Forget).
+    async fn forget_known(&self, id: String) -> fdo::Result<()> {
+        modes::forget(&id);
+        match wake::forget(&id) {
+            Ok(true) => Ok(()),
+            Ok(false) => Err(fdo::Error::InvalidArgs(format!("{id} is not known"))),
+            Err(e) => Err(fdo::Error::Failed(e)),
+        }
+    }
+
     async fn disconnect(&self, id: String) -> fdo::Result<()> {
         let c = self.st.lock().await.conns.get(&id).cloned();
         let c = c.ok_or_else(|| fdo::Error::InvalidArgs(format!("not connected: {id}")))?;
@@ -1492,6 +1504,17 @@ impl Luch {
         audio_choice(&self.st, &id).await
     }
 
+    /// What the next show to a TV without Luch leans to: "latency", "balance", "quality", or "auto" (the balance);
+    /// `id` "" for every TV without a choice of its own (modes.rs). Saved across restarts.
+    async fn set_mirror_mode(&self, id: String, mode: String) -> fdo::Result<()> {
+        modes::set(&id, &mode).map_err(fdo::Error::InvalidArgs)
+    }
+
+    /// The mirror mode a TV's next show takes: its own choice, else the one for all, else "auto".
+    async fn get_mirror_mode(&self, id: String) -> String {
+        modes::choice(if id.is_empty() { modes::ALL } else { &id })
+    }
+
     /// The sound's format for the next show to a receiver: "auto" (the receiver's own order), "opus", "pcm", or
     /// "default" (what DefaultAudioFormat says). A format the receiver does not play falls back to what it plays.
     /// Saved across restarts.
@@ -1531,6 +1554,17 @@ impl Luch {
             )));
         }
         save_format(DEFAULT_FORMAT, &format)
+    }
+
+    /// The mirror mode for TVs without a choice of their own (SetMirrorMode with "").
+    #[zbus(property)]
+    async fn default_mirror_mode(&self) -> String {
+        modes::choice(modes::ALL)
+    }
+
+    #[zbus(property)]
+    async fn set_default_mirror_mode(&self, mode: String) -> fdo::Result<()> {
+        modes::set("", &mode).map_err(fdo::Error::InvalidArgs)
     }
 
     /// What a person should know about a receiver, as JSON: `paired` (its certificate is pinned), `encrypted` (the
@@ -6560,6 +6594,39 @@ fn cast_mirror_size(requested: (u32, u32)) -> display::Size {
     display::Size { width, height }
 }
 
+/// Watches a Cast Streaming show's first minute: a TV that drops too many frames at the rate it got is noted for
+/// 30 pictures a second from its next show on (modes::judge). Said once in the log and in its Stats (`fps_next`).
+async fn note_dropped_frames(st: Shared, row: String, name: String, media: tv::cast_stream::Media) {
+    let until = Instant::now() + Duration::from_secs(60);
+    while Instant::now() < until {
+        tokio::time::sleep(Duration::from_secs(2)).await;
+        let playing = st.lock().await.casts.get(&row).is_some_and(|m| {
+            m.video
+                .as_ref()
+                .zip(media.video.as_ref())
+                .is_some_and(|(a, b)| Arc::ptr_eq(a, b))
+        });
+        if !playing {
+            return;
+        }
+        let v = media.stats();
+        let n = |k: &str| v["video"][k].as_u64().unwrap_or(0);
+        if let Some(fps) = modes::judge(media.fps, n("frames"), n("dropped")) {
+            eprintln!(
+                "[luchd] {name}: dropped {} of {} frames at {} fps: {fps} from the next show on",
+                n("dropped"),
+                n("frames"),
+                media.fps
+            );
+            modes::cap(&row, fps);
+            if let Some(s) = st.lock().await.stats.get(&row) {
+                s.lock().unwrap()["fps_next"] = json!(fps);
+            }
+            return;
+        }
+    }
+}
+
 /// Mirrors to a TV with Google Cast and no Luch (docs/other-tvs.md): the same capture modes, the media through a Cast
 /// Streaming session (tv/cast_stream) instead of Luch's UDP. `row` is the TV's row; `d` its Cast way.
 async fn start_cast_mirror(
@@ -6624,20 +6691,32 @@ async fn start_cast_mirror(
         audio_choice(st, row).await
     };
     let audio = limits::start_audio(&chosen_audio, &Value::Null, mirror::AUDIO_FRAME_MS);
+    // The TV's mirror mode (modes.rs): the playout delay asked for, and 30 pictures a second for a TV noted dropping
+    // frames at 60.
+    let mode = modes::mode(row);
+    let fps = mode.fps(mirror::FPS, modes::capped(row));
     let started = tv::cast_stream::start(
         &d,
         tv::cast_stream::Want {
             codecs,
             width: size.width,
             height: size.height,
-            fps: mirror::FPS,
+            fps,
             kbps: mirror::kbps_for(size.width, size.height),
             audio: audio.is_some(),
-            delay_ms: tv::cast_stream::start_delay(),
+            delay_ms: tv::cast_stream::start_delay_or(mode.cast_delay_ms()),
         },
     )
     .await
     .map_err(fdo::Error::Failed)?;
+    if started.media.video.is_some() && mode != modes::Mode::Quality {
+        tokio::spawn(note_dropped_frames(
+            st.clone(),
+            row.to_string(),
+            d.name.clone(),
+            started.media.clone(),
+        ));
+    }
     // A cast video playing there for us leaves the TV to the mirror, and SetVolume and StopCast reach it.
     tvs.start(row, started.session.clone()).await;
     let (left, _) = mpsc::unbounded_channel();
@@ -8539,6 +8618,7 @@ async fn airplay_paired(
 /// luch-kms, our codecs and sizes).
 async fn miracast_offer(
     source: &str,
+    row: &str,
 ) -> fdo::Result<(
     ashpd::desktop::screencast::SourceType,
     bool,
@@ -8585,18 +8665,11 @@ async fn miracast_offer(
             "this computer's GPU encodes no H.264, which every Miracast sink needs".into(),
         ));
     }
-    // Full HD; 4K only with H.265, which only R2 sinks take, and only for a screen here with more than Full HD's
-    // pixels: a 1920x1200 laptop's picture sent as 4K is the same picture, four times the bytes, and a TV that decodes
-    // and scales it slower (a UE50TU7002 took 4K30 over 1080p30).
-    let shown = display::biggest_monitor().await.map(|m| m.0);
-    // `LUCH_WFD_4K=1` takes the sink's biggest all the same (to compare).
-    let small_screen = std::env::var_os("LUCH_WFD_4K").is_none()
-        && shown.is_some_and(|s| s.width as u64 * s.height as u64 <= 1920 * 1200);
-    let max = if codecs.contains(&tv::wfd::proto::Codec::H265) && !small_screen {
-        (3840, 2160)
-    } else {
-        (1920, 1080)
-    };
+    // Full HD, or 4K by the TV's mirror mode (modes.rs): only with H.265, which only R2 sinks take.
+    let shown = display::biggest_monitor()
+        .await
+        .map(|m| (m.0.width, m.0.height));
+    let max = modes::mode(row).wfd_max(codecs.contains(&tv::wfd::proto::Codec::H265), shown);
     let ours = tv::wfd::proto::Ours {
         codecs,
         max,
@@ -8617,7 +8690,7 @@ async fn start_miracast(
     source: &str,
     host: &str,
 ) -> fdo::Result<()> {
-    let (kind, kms, ours) = miracast_offer(source).await?;
+    let (kind, kms, ours) = miracast_offer(source, row).await?;
     let _starting = starting(st.lock().await.mirrors.contains_key(row), row)?;
     luch_proto::crash::private(&d.name);
     // A PIN proved a moment ago (Pair) is used once, while the sink still waits for it.
@@ -8680,7 +8753,7 @@ async fn start_miracast_p2p(
     host: &str,
     after_mice: Option<String>,
 ) -> fdo::Result<()> {
-    let (kind, kms, ours) = miracast_offer(source).await?;
+    let (kind, kms, ours) = miracast_offer(source, row).await?;
     let _starting = starting(st.lock().await.mirrors.contains_key(row), row)?;
     if let Some(tv) = p2p::session::held() {
         return Err(fdo::Error::Failed(format!(
@@ -8832,8 +8905,15 @@ async fn start_miracast_p2p(
                                 say(p2p::session::Say::Restoring);
                                 continue;
                             }
-                            miracast_finish(&st, &conn, &row, &name, &stats, MiracastEnd::Lost(why))
-                                .await;
+                            miracast_finish(
+                                &st,
+                                &conn,
+                                &row,
+                                &name,
+                                &stats,
+                                MiracastEnd::Lost(why),
+                            )
+                            .await;
                         }
                         end => miracast_finish(&st, &conn, &row, &name, &stats, end).await,
                     }
@@ -11289,7 +11369,11 @@ mod tests {
             let v: Value = serde_json::from_str(&v).unwrap();
             again.push(v["step"].as_str().unwrap().to_string());
         }
-        assert_eq!(again.first().map(String::as_str), Some("restoring"), "{again:?}");
+        assert_eq!(
+            again.first().map(String::as_str),
+            Some("restoring"),
+            "{again:?}"
+        );
         fake.until(|s| *s == fake_sink::Seen::Playing).await;
         assert!(
             tokio::time::timeout(Duration::from_millis(200), failed.next())
