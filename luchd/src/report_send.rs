@@ -477,6 +477,8 @@ fn later(r: &Reply) -> bool {
 /// Sends the report at `path` (one this luchd made): the event, then the files that do not fit in it. JSON:
 /// `number` (`LUCH-` and the report id's start), `report`, `event_id`, `files` (each `name`, `title`, `bytes`,
 /// `way`: inline, upload or left_out, `sent`, and `error` when it did not go) and `not_sent` (the titles of those).
+/// The tests' way in; SendReport goes through `send_or_keep`.
+#[cfg(test)]
 pub async fn send(http: &reqwest::Client, dsn: &Dsn, path: &Path) -> Result<Value, String> {
     send_with(http, dsn, path, &sleep()).await
 }
@@ -538,6 +540,7 @@ fn read_exactly(path: &Path, bytes: u64) -> Result<Vec<u8>, String> {
     Ok(b)
 }
 
+#[cfg(test)]
 pub async fn send_with(
     http: &reqwest::Client,
     dsn: &Dsn,
@@ -620,7 +623,7 @@ async fn send_once(
                         mime,
                         bytes: *bytes,
                         title: title.clone(),
-                        url: files::upload_url(&base, &id, &planned.name),
+                        url: files::upload_url(&base, id, &planned.name),
                     }),
                     Way::LeftOut => {
                         row["error"] = json!(
@@ -637,7 +640,7 @@ async fn send_once(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let header = json!({"event_id": id, "sent_at": utc(now)});
-    let mut ev = event(&m, &id, now, b64);
+    let mut ev = event(&m, id, now, b64);
     files::describe(&mut ev, &m.report, &inline, &uploads);
     let ev = ev.to_string();
     if !posted {

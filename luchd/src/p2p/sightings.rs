@@ -256,7 +256,10 @@ mod tests {
         in_use(Some(&s.addr));
         assert_eq!(by_id("miracast:da:a3:5c:b1:fa:e6").unwrap().name, s.name);
         note(&[]);
-        assert!(by_id("miracast:da:a3:5c:b1:fa:e6").is_some(), "a search meanwhile keeps it");
+        assert!(
+            by_id("miracast:da:a3:5c:b1:fa:e6").is_some(),
+            "a search meanwhile keeps it"
+        );
         in_use(None);
         assert!(by_id("miracast:da:a3:5c:b1:fa:e6").is_none());
     }

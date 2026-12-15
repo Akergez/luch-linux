@@ -134,8 +134,19 @@ fn a_samsung_gets_full_hd_at_60_in_constrained_baseline() {
         name: "[TV] Samsung BU8000".into(),
         caps: p,
     });
-    assert!(q.sec_low_latency && q.sec_full_view && q.baseline_only && q.keepalive);
-    assert_eq!(rules, ["samsung-sec", "samsung-cbp", "microsoft-latency"]);
+    // Asked for its low latency mode in the first second, not only after a `wfd_sec_*` of its own.
+    assert!(
+        q.sec_low_latency && q.sec_unasked && q.sec_full_view && q.baseline_only && q.keepalive
+    );
+    assert_eq!(
+        rules,
+        [
+            "samsung-sec",
+            "samsung-agent",
+            "samsung-cbp",
+            "microsoft-latency"
+        ]
+    );
 }
 
 #[test]

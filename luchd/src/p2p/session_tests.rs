@@ -424,7 +424,6 @@ async fn a_deny_over_mice_is_no_reason_to_try_wifi_direct() {
 /// only when another try may go otherwise.
 #[test]
 fn each_try_asks_for_a_role_and_only_a_group_that_did_not_come_up_is_tried_again() {
-    
     let tries = |own| (0..3).map(|a| intent_for(own, a)).collect::<Vec<_>>();
     assert_eq!(tries(true), [14, 14, 0]);
     assert_eq!(tries(false), [0, 7, 0]);
@@ -435,7 +434,9 @@ fn each_try_asks_for_a_role_and_only_a_group_that_did_not_come_up_is_tried_again
         "[TV] Samsung 7 Series (50) joined the group but took no address from this computer within 20 s: a firewall"
     ));
     assert!(session::worth_again(&nm::failure(0, "TV")));
-    assert!(!session::worth_again("Living room TV refused this computer (Deny on the TV)"));
+    assert!(!session::worth_again(
+        "Living room TV refused this computer (Deny on the TV)"
+    ));
     assert!(!session::worth_again(
         "TV did not let this computer in within 60 s: answer Allow on the TV, then try again"
     ));

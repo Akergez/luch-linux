@@ -197,7 +197,10 @@ pub async fn browse(
                     // Some TVs let their announcement lapse while they are on and reachable (a TCL's Cast went
                     // every few minutes): one that still answers on its port stays.
                     if answers(&d).await {
-                        eprintln!("[luchd] {service}: {} went from mDNS but answers: kept", d.name);
+                        eprintln!(
+                            "[luchd] {service}: {} went from mDNS but answers: kept",
+                            d.name
+                        );
                         held.insert(id.clone(), d);
                         false
                     } else {

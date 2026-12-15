@@ -207,7 +207,11 @@ pub async fn open(
             Ok(g) => break g,
             Err(e) if attempt + 1 < ATTEMPTS && worth_again(&e) => {
                 attempt += 1;
-                eprintln!("[luchd] p2p: {}: {e}: try {} of {ATTEMPTS}", sink.name, attempt + 1);
+                eprintln!(
+                    "[luchd] p2p: {}: {e}: try {} of {ATTEMPTS}",
+                    sink.name,
+                    attempt + 1
+                );
                 *last.lock().unwrap() = Some(Say::Retrying);
                 say(Say::Retrying);
             }
