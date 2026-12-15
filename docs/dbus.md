@@ -62,8 +62,12 @@ a Deny); `MirrorFailed` then names both ways' reasons. A way named by its own id
 Such a TV plays media and photos (the first picture), with subtitles where it reads them; it cannot show documents
 or open its YouTube app from here, and `Connect` fails with `NotSupported` (`Mirror` and `Cast` reach it without
 connecting). `Mirror` goes over the TV's best way that mirrors (`mirror` in `Devices`: Cast Streaming, then
-Miracast, then AirPlay, [other-tvs.md](other-tvs.md); the `audio` source goes over Cast or AirPlay, not Miracast);
-without one it fails with `NotSupported`. A Miracast sink set to ask for a PIN is paired like a Luch receiver:
+Miracast, then AirPlay, and last of all DLNA, as a live MPEG-TS the TV plays several seconds late,
+[other-tvs.md](other-tvs.md#dlnas-screen-the-last-resort); the `audio` source goes over Cast, AirPlay or DLNA's live
+sound stream, not Miracast); without one it fails with `NotSupported`. A DLNA TV that will not take the live video
+answers `Mirror` with its refusal in words ("<TV> will not play this computer's screen as a live video (...)"); one
+that never fetches it, or gives up on it, ends the show with `MirrorFailed` ("<TV> did not fetch this computer's
+screen", "<TV> could not play this computer's screen"). A Miracast sink set to ask for a PIN is paired like a Luch receiver:
 `Mirror` (or `Connect`) fails with "... asks for pairing ...", `Pairing` says `"digits": 8`, `Pair(id, pin)` with the
 8 digits it shows, then `Mirror` again ([miracast.md](miracast.md#a-sink-that-asks-for-a-pin)). Over Wi-Fi Direct
 `Mirror` returns at once and the group is made meanwhile (up to a minute while the TV asks "Allow?"): its steps come
@@ -183,7 +187,9 @@ that plays sound alone are such rows too, their `can` `audio` and `volume`, a re
 true` on a Google Cast speaker group (a row of its own, never merged with the device it is announced from), and
 `sound_ms` (on the row and on each way of `transports`) where this computer's sound alone plays seconds late: a Cast
 group or a DLNA renderer through a live HTTP stream (about 3000), a Cast speaker through Cast Streaming (about 300;
-3000 once it refused Cast Streaming). `Mirror(id, "audio")` on such a row plays this computer's sound there
+3000 once it refused Cast Streaming); `screen_ms` where the screen shows seconds late (about 3000: DLNA's live
+MPEG-TS), on that way of `transports` and on the row when its mirroring takes it (`"mirror": "dlna"`), which the apps
+mark slow wherever they offer it. `Mirror(id, "audio")` on such a row plays this computer's sound there
 (docs/other-tvs.md, "Speakers"); `SetVolume` is the speaker's own volume. `Mirror` with a way's own id from `transports` uses that
 way when it mirrors (a Cast or Luch TV that is a Miracast sink too). The apps show each way with its icon and a line
 from `assets/transports/` (`ways.json`), and a row without a screen as a speaker.

@@ -111,6 +111,7 @@ const T = LANG === 'ru' ? {
     searching: 'Ищу приёмники…',
     firstRun: 'Откройте Луч на телевизоре: телевизор появится здесь',
     fast: 'Показать экран',
+    screenSlow: 'Экран (DLNA): задержка несколько секунд',
     monitor: 'Показать другой монитор…',
     window: 'Показать одно окно…',
     extend: 'Как второй экран',
@@ -218,6 +219,7 @@ const T = LANG === 'ru' ? {
     searching: 'Шукаю приймачі…',
     firstRun: 'Відкрийте Luch на телевізорі: він з’явиться тут',
     fast: 'Показати екран',
+    screenSlow: 'Екран (DLNA): затримка кілька секунд',
     monitor: 'Показати інший монітор…',
     window: 'Показати одне вікно…',
     extend: 'Як другий екран',
@@ -325,6 +327,7 @@ const T = LANG === 'ru' ? {
     searching: 'Searching for receivers…',
     firstRun: 'Open Luch on the TV: it shows up here',
     fast: 'Mirror the screen',
+    screenSlow: 'Screen (DLNA): several seconds late',
     monitor: 'Mirror another monitor…',
     window: 'Show one window…',
     extend: 'As a second screen',
@@ -896,8 +899,8 @@ function isTv(id) {
 
 /** Whether a row can show this screen: a Luch receiver, a TV with Google Cast (Cast Streaming), a Miracast sink or
  * an AirPlay TV; DLNA cannot. */
-function canMirror(id) {
-    return !/^dlna:/.test(id);
+function canMirror(id, device) {
+    return !/^dlna:/.test(id) || (device?.can?.includes('mirror') ?? false);
 }
 
 /** Files picked in a dialog (zenity, or kdialog), or [] when cancelled or there is no dialog to show. */
@@ -1373,18 +1376,23 @@ class LuchToggle extends QuickMenuToggle {
             // only where the desktop shares them; the screen only over a way that shows it, AirPlay's and
             // Miracast's ways by the way in use.
             const tv = {
-                canMirror: canMirror(id) && view.can.includes('mirror'), airplay: view.kind === 'airplay', miracast: view.kind === 'miracast',
+                canMirror: canMirror(id, device) && view.can.includes('mirror'), airplay: view.kind === 'airplay', miracast: view.kind === 'miracast',
                 screen: device?.screen, canAudio: device?.can?.includes('audio') ?? false, mirroring: isMirroring, inGroup: inGroup(id),
                 groupCandidate: !isMirroring && group && Group.candidates([[id]]).length > 0,
                 monitors: Main.layoutManager.monitors.length, screencast: this._screencast,
             };
             const what = Rows.click(tv, this._picked.get(id));
-            // Sound that plays seconds late says so (a Cast group, a DLNA speaker: luchd's `sound_ms`).
+            // Sound that plays seconds late says so (a Cast group, a DLNA speaker: luchd's `sound_ms`), and so does a
+            // screen that shows seconds late (DLNA's live video, the last way to mirror: luchd's `screen_ms`).
+            const slow = Rows.slowScreen(view, device);
             const words = source => source === 'audio'
-                ? Rows.soundWords(T.audio, device?.sound_ms, T.audioLate) : SOURCE_WORDS[source];
-            // A row without buttons for its ways says late sound under its name, as a click plays it.
+                ? Rows.soundWords(T.audio, device?.sound_ms, T.audioLate)
+                : source === 'fast' && slow ? T.screenSlow : SOURCE_WORDS[source];
+            // A row without buttons for its ways says late sound under its name, as a click plays it; a slow screen
+            // is said there whenever a click shows it.
             const late = !Rows.showsModes(tv) && what.do === 'mirror' && what.source === 'audio' &&
-                words('audio') !== T.audio ? words('audio') : '';
+                words('audio') !== T.audio ? words('audio')
+                : slow && what.do === 'mirror' && what.source !== 'audio' ? T.screenSlow : '';
             const line = [doing, late].filter(Boolean).join(' \u00b7 ');
             const row = new TvRow(name, Rows.subtitle(line, device), Rows.label(name, model, line, device));
             const start = Icons.rowIcon({

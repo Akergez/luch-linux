@@ -57,7 +57,7 @@ test('the way to the TV is one line only when there is a choice, each way\'s wor
     const one = Ways.rowView('dlna:5f1c', undefined, undefined, 'ru');
     assert.equal(Ways.choice(one, w), null);
     const both = Ways.rowView('cast:1c4f', {id: 'cast:1c4f', kind: 'cast', transports: [
-        {kind: 'cast', id: 'cast:1c4f'}, {kind: 'dlna', id: 'dlna:5f1c'}]}, 'dlna', 'ru');
+        {kind: 'cast', id: 'cast:1c4f'}, {kind: 'dlna', id: 'dlna:5f1c', can: ['media', 'photo']}]}, 'dlna', 'ru');
     const c = Ways.choice(both, w);
     assert.equal(c.label, 'Как подключаться: DLNA');
     assert.deepEqual(c.items.map(i => [i.way, i.pick, i.chosen]), [['cast', null, false], ['dlna', 'dlna', true]]);
@@ -79,7 +79,7 @@ test('the Shell side draws the compact rows: buttons with names for screen reade
     assert.match(ext, /monitors: Main\.layoutManager\.monitors\.length, screencast: this\._screencast,/);
     assert.match(ext, /AvailableSourceTypes/);
     // The way in use decides whether the screen is offered at all.
-    assert.match(ext, /canMirror: canMirror\(id\) && view\.can\.includes\('mirror'\), airplay: view\.kind === 'airplay'/);
+    assert.match(ext, /canMirror: canMirror\(id, device\) && view\.can\.includes\('mirror'\), airplay: view\.kind === 'airplay'/);
     assert.match(ext, /for \(const a of Rows\.actions\(id, device\)\)/);
     assert.match(ext, /for \(const a of Rows\.tools\(id, connected\)\)/);
     // The extension's own look is in its stylesheet, for a light and a dark Shell alike.

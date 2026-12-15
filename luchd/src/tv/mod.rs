@@ -6,6 +6,9 @@
 //!
 //! Miracast sinks (MS-MICE, `_display._tcp`) are rows too, for mirroring only (wfd/).
 //!
+//! A TV with DLNA alone shows the screen too, as a live MPEG-TS it fetches (live_ts.rs): seconds late, so it is the
+//! last way that mirrors, and `Devices` marks it (`screen_ms`).
+//!
 //! When one TV speaks several of these, the best for what is asked is used (`RANKING`); a caller may name another
 //! with the `transport` option.
 //!
@@ -17,6 +20,7 @@ pub mod cast_stream;
 pub mod castv2;
 pub mod dlna;
 pub mod live;
+pub mod live_ts;
 pub mod mdns;
 pub mod mdns_own;
 pub mod ssdp;
@@ -59,8 +63,9 @@ pub enum Kind {
 
 /// The ways to use for each thing asked, best first; the one place this order lives in code (docs/other-tvs.md, "The
 /// ranking luchd uses", says why). A way is only taken when it does it (`best_for`): mirroring goes Luch, Cast
-/// Streaming, Miracast, then AirPlay (its lead is longer); DLNA mirrors nothing yet. A TV's own browser running the
-/// web receiver is a Luch row of its own (a "web-" id), so it never competes here.
+/// Streaming, Miracast, then AirPlay (its lead is longer), and last of all DLNA's live MPEG-TS (live_ts.rs: seconds
+/// late, for a TV that has nothing else, or picked by hand). A TV's own browser running the web receiver is a Luch row
+/// of its own (a "web-" id), so it never competes here.
 pub const RANKING: &[(&str, &[Kind])] = &[
     (
         "mirror",
@@ -120,7 +125,8 @@ impl Kind {
                 "mirror", "media", "photo", "doc", "volume", "subs", "rate", "audio",
             ],
             Kind::Miracast => &["mirror"],
-            Kind::Dlna => &["media", "photo", "doc", "volume", "subs", "audio"],
+            // The screen too, but seconds late (live_ts.rs): the last resort (RANKING), marked wherever it is offered.
+            Kind::Dlna => &["mirror", "media", "photo", "doc", "volume", "subs", "audio"],
             Kind::AirPlay => &["mirror", "media", "photo", "doc", "audio", "volume", "rate"],
         }
     }
@@ -394,6 +400,12 @@ pub fn sound_ms(e: &Entry) -> Option<u32> {
     }
 }
 
+/// About how late a way shows this screen (ms), for a way of seconds: DLNA's live MPEG-TS (live_ts.rs). None for
+/// the rest, and for a way that shows no screen.
+pub fn screen_ms(e: &Entry) -> Option<u32> {
+    (e.kind == Kind::Dlna && e.can.contains(&"mirror")).then_some(live_ts::SCREEN_MS)
+}
+
 /// The way to use for a row id: the best that does `need` ("media", "mirror"; `RANKING`), or the one of kind
 /// `forced`. None when the id names no row, or the TV has no such way.
 pub fn pick<'a>(
@@ -474,6 +486,11 @@ pub fn describe(g: &Group) -> Value {
     if g.ways.iter().all(|w| !w.screen) {
         row["screen"] = json!(false);
     }
+    // How late its screen shows, when that is seconds (DLNA's live MPEG-TS, its only way that mirrors): the
+    // front-ends mark it slow wherever they offer it.
+    if let Some(ms) = best_for(g, "mirror").and_then(screen_ms) {
+        row["screen_ms"] = json!(ms);
+    }
     // How far behind its sound alone plays, when that is seconds (the front-ends say it next to "Sound only").
     if let Some(ms) = best_for(g, "audio").and_then(sound_ms) {
         row["sound_ms"] = json!(ms);
@@ -498,6 +515,9 @@ fn way(w: &Entry) -> Value {
     }
     if let Some(ms) = sound_ms(w) {
         v["sound_ms"] = json!(ms);
+    }
+    if let Some(ms) = screen_ms(w) {
+        v["screen_ms"] = json!(ms);
     }
     v
 }

@@ -18,8 +18,8 @@ measured on a real TV.
 | Several photos (an album) | the receiver turns them | one LOAD a turn, the app stays; *~0.2-0.5 s* a turn | mirrored as stills, one session; *~0.2-0.4 s* a turn | SetAVTransportURI + Play a turn; *0.3-1.5 s* | no |
 | A slideshow (`interval`) | the receiver's own | luchd turns every `interval` s (at least 2); pause/play hold it | the same | the same | no |
 | A presentation (`Present`, a PDF, .odp, .pptx) | the receiver draws the PDF at its resolution: laser, ink, blank; ~30 ms a turn | each page a 1920x1080 JPEG made here (bars kept), shown as a photo; blank as a black picture; *~0.2-0.5 s* a turn | each page mirrored as a still; *~0.2-0.4 s* a turn; no blank | each page a JPEG, as on Cast; blank; *0.3-1.5 s* a turn | refused with what to do instead: mirror a second screen and present there |
-| This screen | 15-40 ms | Cast Streaming, ~130-250 ms at a 100 ms delay | AirPlay mirroring, 75-170 ms lead | not used (see below) | ~100-250 ms |
-| A second monitor (`Mirror` "virtual") | at the receiver's own size | at the TV's size (1920x1080, or `LUCH_SIZE`), no bars | at the size the device announces | not used | at the mode the sink agreed |
+| This screen | 15-40 ms | Cast Streaming, ~130-250 ms at a 100 ms delay | AirPlay mirroring, 75-170 ms lead | a live MPEG-TS, seconds late: the last resort (below) | ~100-250 ms |
+| A second monitor (`Mirror` "virtual") | at the receiver's own size | at the TV's size (1920x1080, or `LUCH_SIZE`), no bars | at the size the device announces | the same live MPEG-TS, 1920x1080 | at the mode the sink agreed |
 
 How a presentation reaches a TV without Luch (`Present`, `Cast` of a document): the way is the TV's best for "doc"
 (`tv::RANKING`: Luch, Cast, AirPlay, DLNA), so a TV with Luch keeps the receiver's own document view. The pages are made
@@ -85,7 +85,7 @@ a TV and a speaker group: two rows). The best way names the row and is used:
 | 3 | **AirPlay** (play queue, `/play`) | **Miracast** (MS-MICE, then Wi-Fi Direct; ~100-250 ms) | AirPlay |
 | 4 | **DLNA** | **AirPlay** (75-170 ms lead) | DLNA (a live HTTP stream, seconds) |
 | 5 | Roku (planned) | the TV's browser (the web receiver, ~150-400 ms) | |
-| 6 | | DLNA's live MPEG-TS (a last resort, seconds; not built) | |
+| 6 | | DLNA's live MPEG-TS (a last resort, 2-5 s) | |
 
 1. **Luch**: everything (mirroring, media, photos, documents, the TV's apps), the lowest latency.
 2. **Google Cast**: state pushed to us at once, subtitles, speed; a slower start.
@@ -94,7 +94,8 @@ a TV and a speaker group: two rows). The best way names the row and is used:
    only mirrors) goes after DLNA, and one without a screen is marked `"screen": false` in `Devices` (sound only).
    A device of the old way (FairPlay: XGIMI's projectors) plays links by AirPlay 1's `/play`, which tells nothing
    back (no state, no end): it is the last way for media, after the TV's Google Cast and DLNA (`media_last`).
-4. **DLNA**: on almost every TV, but state polled once a second, one speed, subtitles only on some TVs.
+4. **DLNA**: on almost every TV, but state polled once a second, one speed, subtitles only on some TVs; the screen
+   only as a live video seconds late, when the TV has nothing else (below).
 
 `Devices` gives each row's kind, what it can do and `control_ms`; `Cast` takes
 `"transport":"luch"|"cast"|"airplay"|"dlna"` to choose another way by hand: the apps show it under "Other ways…",
@@ -109,10 +110,11 @@ Mirroring has its own order, kept in one place (`tv::RANKING`) and given by `Dev
 | 3. Miracast | built (MS-MICE first, then Wi-Fi Direct) | ~100-250 ms, but few sinks are on the LAN, and Wi-Fi Direct takes the radio |
 | 4. AirPlay | built (Apple TVs, AirPlay 2 TVs, and FairPlay-only devices the old way) | 75-170 ms lead, longer than the ways above |
 | 5. The TV's browser | the web receiver, a row of its own | ~150-400 ms, nothing to install |
-| 6. DLNA | not used | a live MPEG-TS "video" plays seconds late (not built: see below) |
+| 6. DLNA | built (a live MPEG-TS) | plays seconds late: only for a TV with nothing else, or picked by hand (below) |
 
 `Mirror` to a row without Luch takes the first of these the TV has; a way named by hand (its own id) goes first. This
-computer's sound alone goes Luch, Cast Streaming, then AirPlay (Miracast sends no sound alone). Media keeps its order
+computer's sound alone goes Luch, Cast Streaming, AirPlay, then DLNA's live sound stream (Miracast sends no sound
+alone). Media keeps its order
 (Luch, Cast, AirPlay, DLNA; an old-way AirPlay device's `/play` last of all); a Miracast sink plays no media.
 
 ## What is built
@@ -160,17 +162,62 @@ computer's sound alone goes Luch, Cast Streaming, then AirPlay (Miracast sends n
   picture is up keeps it. AirPlay: mirrored as stills (`airplay/still.rs`).
 - A second screen (`Mirror` "virtual") to a Cast TV is made at the TV's size; before, it took the shape of the
   biggest screen here and showed with bars.
+- DLNA's screen, a live MPEG-TS (`tv/live_ts.rs`): below.
 - Not yet: Roku, YouTube through DIAL, DLNA's `GetProtocolInfo` check before casting, GENA events, pinning a
-  Chromecast's certificate, DLNA's live screen (below).
+  Chromecast's certificate.
 
-## DLNA's screen (not built)
+## DLNA's screen (the last resort)
 
-A DLNA TV can be given a link to a live MPEG-TS that is this screen, H.264 with a short GOP, sent with chunked HTTP:
-the last resort for a TV with nothing else. Not built: the pieces are there (the encoders' `MediaSink`, `wfd/ts.rs`'s
-muxer), but it needs a live item in `cast::Server` that starts each fetch at the tables and the next key frame, key
-frames asked for when a TV connects (the encoders make them on demand only), and a TV's player buffers 2-5 s of such a
-stream whatever we send: seconds of delay, for slides better shown as pictures (above) and for video better played
-as a file.
+DLNA has no mirroring. A TV that has nothing else (no Luch, Cast, Miracast or AirPlay that shows the screen) is given
+this computer's screen as an endless live "video": the screen is encoded as for every other way, muxed into MPEG-TS,
+served by luchd's file server, and the TV is told to play that link. Its player buffers what it fetches before it
+shows it, so the picture comes seconds late whatever is sent: 2.5-2.9 s on an XGIMI MoGo 4 (luch-win's measurement,
+2026-12-07, against a clock with milliseconds on the sender's screen), 2-5 s on other TVs' players. Fit for slides
+and pictures, not for a mouse, games or video (a video goes better as a file: `Cast`). It is the same as luch-win's
+(`src/tvs/live_ts.rs`), for the parity scenario `mirror-dlna/screen-as-live-ts` (luch-parity).
+
+- **Where it is offered**: last in the mirroring order (`tv::RANKING`), used only when the TV has no other way that
+  mirrors, or when picked by hand (`Mirror` with the DLNA way's own id, "Other ways…"). `Devices` says `"mirror"`
+  in the DLNA way's `can`, and `screen_ms` (3000) on that way, and on the row when its screen goes that way. The GNOME
+  menu calls it *Screen (DLNA): several seconds late* («Экран (DLNA): задержка несколько секунд», «Екран (DLNA):
+  затримка кілька секунд»); `luchctl list` shows `mirror(slow)` in CAN, and `luchctl ways` on the way. The sound alone
+  still goes as the live sound stream ("Speakers" above), not as this video. No move of a show goes to it
+  (`moving::MIRRORS`).
+- **The picture** (`luchd/src/main.rs` `start_dlna_screen`): the usual capture and encoder (VA-API, else H.264 on the
+  CPU) as for a Miracast sink: H.264, no B-frames, CBR, a keyframe only when asked, at a steady 30 frames a second, at
+  most 8000 kbit/s, in the 16:9 box Cast gets (1920x1080, or `MirrorSized`'s size, bars around another shape). A
+  keyframe is asked every second (`live_ts::GOP`) and at once when the TV connects, so a TV that probes the link and
+  then connects again starts on a picture.
+- **The sound**: the capture's PCM made AAC-LC in ADTS frames (`cast_stream/aac.rs`), unless the sound is off for the
+  row or this build has no AAC encoder (then the video is silent).
+- **The stream** (`tv/live_ts.rs`): MPEG-TS by the Miracast muxer (`wfd/ts.rs`: PMT 0x0100, PCR 0x1000, video 0x1011
+  as stream type 0x1B, audio 0x1100 as 0x0F). The PCR runs on the capture's clock (it never goes back) and every PTS is
+  200 ms ahead of it; the stream's clock starts at 1 s. PAT and PMT come at least every 100 ms and right before every
+  keyframe. Each connection starts at the next keyframe, its first bytes PAT (`47 40 00`), PMT, a PCR and the
+  keyframe with its SPS and PPS; nothing before it is sent to it. A connection more than about 2 s behind (128 muxed
+  pieces waiting) waits for the next keyframe, which is asked for. Each access unit and AAC frame is written the
+  moment it is muxed, as whole 188-byte packets, with Nagle off.
+- **The link**: `cast::Server`'s `http://<this computer's address towards the TV>:<port>/<token>/screen.ts`
+  (`Item::Screen`), answered only to the TV's address. `200 OK`, `Content-Type: video/mp2t`, no `Content-Length` (it
+  ends with the connection), `Accept-Ranges: none`, no caching, `transferMode.dlna.org: Streaming`, and when asked
+  `contentFeatures.dlna.org: DLNA.ORG_OP=00;DLNA.ORG_CI=0;DLNA.ORG_FLAGS=01700000000000000000000000000000` (no seeking
+  by time or bytes; streaming, background transfer, connection stall, DLNA 1.5; no `DLNA.ORG_PN`, which a strict TV
+  checks against its own list). A `Range` asked is answered with the stream from now, as 200. HEAD gets the head.
+- **The TV**: `Stop` (its answer ignored), `SetAVTransportURI` with a DIDL-Lite `object.item.videoItem` whose `res`
+  has `protocolInfo="http-get:*:video/mp2t:<the features above>"` and no size or duration, then `Play`. The capture
+  runs before the TV is told, so its first fetch finds a stream.
+- **Followed** as a live stream played over DLNA (`dlna.rs` `run`): its state polled once a second. STOPPED after
+  PLAYING: stopped on the TV, the show ends. Another link there: something else plays, the show ends. ERROR, or not
+  playing within 25 s: "<TV> could not play this computer's screen"; no fetch within 30 s of Play (`FETCH_WITHIN`):
+  "<TV> did not fetch this computer's screen" (both as `MirrorFailed`). Stopped here: `Stop` to the TV.
+- **A refusal** (the TV will not take an endless MPEG-TS: UPnP 714 and the like) is `Mirror`'s error in words, "<TV>
+  will not play this computer's screen as a live video (SetAVTransportURI: UPnP error 714 ...)": a person's answer,
+  no crash report.
+
+Tested against the fake renderer (`tv/tests.rs` `dlna_screen`): the ranking, the DIDL-Lite, the whole chain over
+D-Bus (what the TV fetched starts with PAT, PMT and a keyframe; StopMirror stops it), the TV's own Stop, a refusal,
+and a TV that never fetches; `tv/live_ts.rs` checks the muxed stream itself. Not yet measured on a real TV from
+luchd.
 
 ## Tested without hardware
 
@@ -178,7 +225,8 @@ as a file.
   so nothing leaves the machine), serves a device description, and checks every SOAP call as a strict TV does:
   envelope and encoding style, the quoted SOAPAction against the body, arguments present and in order, InstanceID,
   the AVTransport state machine and its error codes (701, 710, 711, 714, 716, 717, 718), and it fetches the link with
-  `getcontentFeatures.dlna.org` and `Range`.
+  `getcontentFeatures.dlna.org` and `Range`, reading the start of the answer (32 KiB, or what comes in 3 s) as a TV
+  probes it; it refuses the MIME types it is told to (`refuse`, UPnP 714).
 - `tv/fake_cast.rs`: TLS with a self-signed certificate, length-prefixed CastMessages, virtual connections that must be
   opened first, PINGs to the sender and a 10 s drop for silence, LAUNCH/STOP/SET_VOLUME, LOAD with mediaSessionId
   checks, the video fetched with `Range`, text tracks fetched with an `Origin` and refused without CORS or WebVTT.

@@ -192,7 +192,8 @@ const USAGE: &str = "usage: luchctl [--pick] [list | levels | refresh | find [au
        control: what a Luch TV shows, whoever shows it (list says it after LEVELS: ▶ showing Film from Phone), and
        its controls; play, pause, next... are sent from any computer paired with the TV
        ways: how luchd reaches a TV (Luch, Google Cast, DLNA...), what each way is and why to pick it; list shows them
-       in WAY, the one in use first, and what it can in CAN; cast --way picks another one than luchd would
+       in WAY, the one in use first, and what it can in CAN (mirror(slow): the screen goes over DLNA as a live
+       video, several seconds late, a TV's last way); cast --way picks another one than luchd would
        mirror audio: this computer's sound only, the TV as a speaker showing what plays (its remote's keys control
        the player here); also to an AirPlay speaker, TV, Apple TV or Mac (kind airplay; `volume` and `stop` too),
        a Google Cast speaker or speaker group, or a DLNA renderer (a live stream they play seconds behind: CAN

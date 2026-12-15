@@ -175,6 +175,22 @@ pub fn didl_live(m: &Media, f: &super::live::Format) -> String {
     )
 }
 
+/// The DIDL-Lite of this computer's screen as a live MPEG-TS (live_ts.rs): a video item without size or duration,
+/// whose protocolInfo offers no seeking and names no DLNA profile (`live_ts::DLNA_LIVE`).
+pub fn didl_screen(url: &str, title: &str) -> String {
+    let e = xml::escape;
+    format!(
+        "<DIDL-Lite xmlns=\"urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" \
+         xmlns:upnp=\"urn:schemas-upnp-org:metadata-1-0/upnp/\" xmlns:dlna=\"urn:schemas-dlna-org:metadata-1-0/\">\
+         <item id=\"luch-screen\" parentID=\"0\" restricted=\"1\"><dc:title>{}</dc:title>\
+         <upnp:class>object.item.videoItem</upnp:class><res protocolInfo=\"http-get:*:{}:{}\">{}</res></item></DIDL-Lite>",
+        e(if title.is_empty() { "Luch" } else { title }),
+        super::live_ts::MIME,
+        super::live_ts::DLNA_LIVE,
+        e(url)
+    )
+}
+
 fn sub_type(s: &super::Sub) -> &'static str {
     if s.mime.contains("vtt") {
         "vtt"
@@ -212,6 +228,27 @@ pub async fn play_live(
 ) -> Result<(Session, mpsc::UnboundedReceiver<Value>), String> {
     let meta = didl_live(&m, f);
     play_with(d, m, meta, http, true).await
+}
+
+/// Starts this computer's screen on the renderer: `url` is its live MPEG-TS (live_ts.rs). A TV that does not take it
+/// (UPnP 714 and the like) says so in words (`live_ts::LIVE_REFUSED`, with what it answered), after its name.
+pub async fn play_screen(
+    d: &Device,
+    url: &str,
+    title: &str,
+    http: &reqwest::Client,
+) -> Result<(Session, mpsc::UnboundedReceiver<Value>), String> {
+    let m = Media {
+        url: url.to_string(),
+        mime: super::live_ts::MIME.into(),
+        title: title.to_string(),
+        ours: true,
+        ..Default::default()
+    };
+    let meta = didl_screen(url, title);
+    play_with(d, m, meta, http, true)
+        .await
+        .map_err(|e| format!("{} {} ({e})", d.name, super::live_ts::LIVE_REFUSED))
 }
 
 async fn play_with(

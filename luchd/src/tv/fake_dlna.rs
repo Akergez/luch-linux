@@ -62,12 +62,17 @@ pub const TV_SINK: &str = "http-get:*:video/mp4:*,http-get:*:image/jpeg:*,http-g
 const ENVELOPE: &str = "http://schemas.xmlsoap.org/soap/envelope/";
 const ENCODING: &str = "http://schemas.xmlsoap.org/soap/encoding/";
 
-/// What the TV fetched of a link.
+/// What the TV fetched of a link: the answer's status and headers, and the first bytes of its body (all of it, up to
+/// `PEEK`; an endless stream is read that far, or for 3 s, and let go, as a TV probes it).
 #[derive(Clone, Debug)]
 pub struct Fetch {
     pub status: u16,
     pub headers: HashMap<String, String>,
+    pub start: Vec<u8>,
 }
+
+/// How much of a link's body the TV reads before it takes the link.
+pub const PEEK: usize = 32 * 1024;
 
 #[derive(Debug)]
 pub struct Av {
@@ -83,6 +88,8 @@ pub struct Av {
     /// Every action asked, in order.
     pub actions: Vec<String>,
     pub fetches: Vec<Fetch>,
+    /// MIME types this TV will not play (SetAVTransportURI answers 714): one that plays no endless MPEG-TS.
+    pub refuse: Vec<String>,
     /// GetProtocolInfo's Sink.
     pub sink: String,
     /// Seek answered 701 while STOPPED (AVTransport lets a renderer seek there or not).
@@ -143,6 +150,7 @@ impl FakeRenderer {
             muted: false,
             actions: Vec::new(),
             fetches: Vec::new(),
+            refuse: Vec::new(),
             sink: TV_SINK.into(),
             no_seek_stopped: false,
             ignores_seek_stopped: false,
@@ -379,8 +387,11 @@ async fn act(
         let mime = xml::attr(&meta, "res", "protocolInfo")
             .and_then(|p| p.split(':').nth(2).map(String::from))
             .ok_or((402, "Invalid Args"))?;
+        if av.lock().unwrap().refuse.contains(&mime) {
+            return Err((714, "Illegal MIME-type"));
+        }
         // As a TV does before it takes a link: ask for the DLNA features and the start of the file.
-        let res = reqwest::Client::new()
+        let mut res = reqwest::Client::new()
             .get(&uri)
             .header("getcontentFeatures.dlna.org", "1")
             .header("transferMode.dlna.org", "Streaming")
@@ -389,10 +400,9 @@ async fn act(
             .send()
             .await
             .map_err(|_| (716, "Resource not found"))?;
-        let fetch = Fetch {
-            status: res.status().as_u16(),
-            headers: res
-                .headers()
+        let (status, headers) = (
+            res.status().as_u16(),
+            res.headers()
                 .iter()
                 .map(|(k, v)| {
                     (
@@ -401,6 +411,20 @@ async fn act(
                     )
                 })
                 .collect(),
+        );
+        let mut start = Vec::new();
+        let until = tokio::time::Instant::now() + Duration::from_secs(3);
+        while start.len() < PEEK {
+            match tokio::time::timeout_at(until, res.chunk()).await {
+                Ok(Ok(Some(b))) => start.extend_from_slice(&b),
+                _ => break,
+            }
+        }
+        start.truncate(PEEK);
+        let fetch = Fetch {
+            status,
+            headers,
+            start,
         };
         let mut a = av.lock().unwrap();
         a.fetches.push(fetch.clone());

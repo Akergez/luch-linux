@@ -120,10 +120,18 @@ fn one_row_per_tv_with_the_best_way_first() {
     // Cast Streaming shows the screen too, so "Other ways…" offers mirroring over Cast.
     assert!(cast["can"].as_array().unwrap().contains(&json!("mirror")));
     assert_eq!(d["transports"][0]["control_ms"], 30);
+    // A TV with DLNA alone shows the screen too, as a live MPEG-TS seconds late (live_ts.rs): the row says how late.
     let lone = describe(groups.iter().find(|g| g.ways[0].id == "dlna:b").unwrap());
     assert_eq!(lone["kind"], "dlna");
-    assert!(!lone["can"].as_array().unwrap().contains(&json!("mirror")));
-    assert_eq!(lone["mirror"], Value::Null);
+    assert!(lone["can"].as_array().unwrap().contains(&json!("mirror")));
+    assert_eq!(lone["mirror"], "dlna");
+    assert_eq!(lone["screen_ms"], crate::tv::live_ts::SCREEN_MS);
+    assert_eq!(
+        lone["transports"][0]["screen_ms"],
+        crate::tv::live_ts::SCREEN_MS
+    );
+    // With Luch there, Luch mirrors: no delay of seconds is said for the row, only for its DLNA way.
+    assert!(d.get("screen_ms").is_none(), "{d}");
 }
 
 #[test]
@@ -198,8 +206,8 @@ fn mirroring_and_media_each_take_their_best_way() {
         mirror_way(&groups[0], "dlna:a", "mirror").unwrap().id,
         "miracast:a"
     );
-    // The mirroring ranking: Luch, Cast Streaming, Miracast, then AirPlay; DLNA mirrors nothing yet. Every kind that
-    // mirrors is in it.
+    // The mirroring ranking: Luch, Cast Streaming, Miracast, then AirPlay, and DLNA's live MPEG-TS last. Every kind
+    // that mirrors is in it.
     let mirror = RANKING.iter().find(|(n, _)| *n == "mirror").unwrap().1;
     assert_eq!(
         mirror,
@@ -301,9 +309,13 @@ fn mirroring_and_sound_take_each_tvs_best_way_in_the_ranking() {
         "airplay:d"
     );
     assert_eq!(describe(&alone[0])["screen"], false);
-    // A DLNA TV shows nothing, and plays this computer's sound as a live stream, seconds behind.
+    // A DLNA TV shows the screen only as its last resort, a live MPEG-TS seconds late, and plays this computer's
+    // sound as a live stream, seconds behind.
     let dlna = group([entry(Kind::Dlna, "dlna:e", "192.168.1.54")]);
-    assert!(mirror_way(&dlna[0], "dlna:e", "mirror").is_none());
+    assert_eq!(
+        mirror_way(&dlna[0], "dlna:e", "mirror").unwrap().id,
+        "dlna:e"
+    );
     assert_eq!(
         mirror_way(&dlna[0], "dlna:e", "audio").unwrap().id,
         "dlna:e"
@@ -2440,7 +2452,7 @@ mod speakers {
     }
 
     /// luchd on its own bus name with `tvs` listed: (the client's connection, the server's, its name).
-    async fn luchd_with(
+    pub(super) async fn luchd_with(
         tvs: std::sync::Arc<Tvs>,
     ) -> Option<(zbus::Connection, zbus::Connection, String)> {
         let client = zbus::Connection::session().await.ok()?;
@@ -2474,7 +2486,7 @@ mod speakers {
         Some((client, server, dest))
     }
 
-    async fn call(
+    pub(super) async fn call(
         client: &zbus::Connection,
         dest: &str,
         method: &'static str,
@@ -3014,4 +3026,328 @@ async fn the_show_moves_to_another_tv_through_the_dbus_api() {
     assert_eq!(stops(&bedroom), before, "the old TV got nothing");
     assert_eq!(bedroom.tv.lock().unwrap().state, "PLAYING");
     call!("StopCast", &(b_id.as_str())).unwrap();
+}
+
+// ---------- this computer's screen to a TV with DLNA alone (tv/live_ts.rs) ----------
+
+mod dlna_screen {
+    use super::speakers::{call, luchd_with};
+    use super::*;
+    use crate::tv::live_ts::{
+        self,
+        tests::{nal_types, packets, pes},
+    };
+    use crate::tv::wfd::ts::{PAT_PID, PMT_PID, TS, VIDEO_PID};
+
+    /// DLNA mirrors last: any other way that mirrors goes first, DLNA only when there is none or when picked by hand,
+    /// and the row says its screen is seconds late only when DLNA is the way its screen takes.
+    #[test]
+    fn dlna_mirrors_only_when_nothing_else_does_or_when_picked() {
+        let tv = group([
+            entry(Kind::Dlna, "dlna:a", "192.168.1.60"),
+            entry(Kind::AirPlay, "airplay:a", "192.168.1.60"),
+        ]);
+        let tv = &tv[0];
+        assert_eq!(
+            mirror_way(tv, &tv.ways[0].id, "mirror").unwrap().kind,
+            Kind::AirPlay
+        );
+        assert_eq!(mirror_way(tv, "dlna:a", "mirror").unwrap().id, "dlna:a");
+        let row = describe(tv);
+        assert_eq!(row["mirror"], "airplay");
+        assert!(row.get("screen_ms").is_none(), "{row}");
+        let dlna = row["transports"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|w| w["kind"] == "dlna")
+            .unwrap();
+        assert_eq!(dlna["screen_ms"], live_ts::SCREEN_MS);
+        // Every other kind that mirrors is ranked above it.
+        let mirror = RANKING.iter().find(|(n, _)| *n == "mirror").unwrap().1;
+        assert_eq!(mirror.last(), Some(&Kind::Dlna));
+        // A renderer of sound alone shows no screen: no mirroring over it, and nothing said of a screen.
+        let speaker = Entry {
+            can: vec!["media", "volume", "audio"],
+            screen: false,
+            ..entry(Kind::Dlna, "dlna:s", "192.168.1.61")
+        };
+        let g = group([speaker]);
+        assert!(mirror_way(&g[0], "dlna:s", "mirror").is_none());
+        assert!(describe(&g[0]).get("screen_ms").is_none());
+    }
+
+    /// The DIDL-Lite of the screen: a video item whose protocolInfo is DLNA's live one, the link escaped.
+    #[test]
+    fn the_screen_is_offered_as_a_live_video_item() {
+        let d = dlna::didl_screen(
+            "http://192.168.1.5:4000/t0k/screen.ts?a=1&b=2",
+            "Luch: Laptop",
+        );
+        assert!(
+            d.contains("<upnp:class>object.item.videoItem</upnp:class>"),
+            "{d}"
+        );
+        assert!(
+            d.contains(&format!(
+                "protocolInfo=\"http-get:*:video/mp2t:{}\"",
+                live_ts::DLNA_LIVE
+            )),
+            "{d}"
+        );
+        assert!(d.contains("screen.ts?a=1&amp;b=2</res>"), "{d}");
+        assert!(
+            !d.contains("DLNA.ORG_PN"),
+            "no profile a strict TV would check: {d}"
+        );
+    }
+
+    async fn dlna_tv(tvs: &Tvs) -> FakeRenderer {
+        // A long "video": the fake plays it until it is stopped.
+        let fake = FakeRenderer::start(36_000.0).await;
+        tvs.saw(
+            ssdp::describe(&reqwest::Client::new(), &fake.location)
+                .await
+                .unwrap()
+                .unwrap(),
+        );
+        fake
+    }
+
+    /// The id of the first row of Devices.
+    async fn first_row(client: &zbus::Connection, dest: &str) -> String {
+        let devices: String = call(client, dest, "Devices", &())
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        let devices: Value = serde_json::from_str(&devices).unwrap();
+        devices[0]["id"].as_str().unwrap().to_string()
+    }
+
+    async fn row_mirroring(client: &zbus::Connection, dest: &str, id: &str) -> bool {
+        let rows: Vec<luch_proto::ReceiverRow> = call(client, dest, "Receivers", &())
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        rows.iter().any(|r| r.0 == id && r.7)
+    }
+
+    /// The whole chain over D-Bus for a TV with DLNA alone: Devices says it mirrors, seconds late; Mirror has it play
+    /// a live MPEG-TS of the screen (SetAVTransportURI with DLNA's live protocolInfo, then Play), whose first bytes
+    /// are PAT, PMT and a keyframe with its SPS and PPS, served as an endless video/mp2t; StopMirror stops the TV.
+    /// The parity scenario `mirror-dlna/screen-as-live-ts` (luch-parity).
+    #[tokio::test]
+    async fn a_dlna_tv_plays_the_screen_as_a_live_stream() {
+        let _seen = crate::p2p::sightings::isolated().await;
+        let tvs = Tvs::new();
+        let fake = dlna_tv(&tvs).await;
+        let Some((client, _server, dest)) = luchd_with(tvs).await else {
+            eprintln!("no session bus: skipped");
+            return;
+        };
+        let devices: String = call(&client, &dest, "Devices", &())
+            .await
+            .unwrap()
+            .body()
+            .deserialize()
+            .unwrap();
+        let devices: Value = serde_json::from_str(&devices).unwrap();
+        let row = &devices[0];
+        assert_eq!(row["kind"], "dlna", "{devices}");
+        assert_eq!(row["mirror"], "dlna");
+        assert_eq!(row["screen_ms"], live_ts::SCREEN_MS);
+        assert!(row["can"].as_array().unwrap().contains(&json!("mirror")));
+        let id = row["id"].as_str().unwrap().to_string();
+
+        call(&client, &dest, "Mirror", &(id.as_str(), "monitor"))
+            .await
+            .unwrap();
+        {
+            let a = fake.av.lock().unwrap();
+            let set = a.actions.iter().position(|x| x == "SetAVTransportURI");
+            let play = a.actions.iter().rposition(|x| x == "Play");
+            assert!(
+                set.is_some() && play.is_some_and(|p| Some(p) > set),
+                "{:?}",
+                a.actions
+            );
+            assert!(a.uri.ends_with("/screen.ts"), "{}", a.uri);
+            assert!(
+                a.meta.contains("object.item.videoItem")
+                    && a.meta
+                        .contains(&format!("http-get:*:video/mp2t:{}", live_ts::DLNA_LIVE)),
+                "{}",
+                a.meta
+            );
+            let f = a.fetches.last().unwrap();
+            assert_eq!(f.status, 200);
+            assert_eq!(f.headers["content-type"], "video/mp2t");
+            assert!(!f.headers.contains_key("content-length"), "{:?}", f.headers);
+            assert_eq!(f.headers["transfermode.dlna.org"], "Streaming");
+            assert!(f.headers["contentfeatures.dlna.org"].starts_with("DLNA.ORG_OP=00;"));
+            // Its first bytes: PAT (47 40 00), PMT, then a keyframe with its parameter sets.
+            assert_eq!(
+                f.start.get(..3),
+                Some(&[0x47, 0x40, 0x00][..]),
+                "{} bytes",
+                f.start.len()
+            );
+            let whole = &f.start[..f.start.len() / TS * TS];
+            let p = packets(whole);
+            assert_eq!((p[0].pid, p[1].pid), (PAT_PID, PMT_PID));
+            let first = nal_types(&pes(whole, VIDEO_PID)[0]);
+            assert!(
+                first.contains(&7) && first.contains(&8) && first.contains(&5),
+                "{first:?}"
+            );
+        }
+        assert!(
+            row_mirroring(&client, &dest, &id).await,
+            "the row shows as mirroring"
+        );
+        // A second Mirror while it shows is refused.
+        let again = call(&client, &dest, "Mirror", &(id.as_str(), "monitor"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(again.contains("already"), "{again}");
+        call(&client, &dest, "StopMirror", &(id.as_str()))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(5), async {
+            while fake.av.lock().unwrap().actions.last().map(String::as_str) != Some("Stop") {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the TV was stopped");
+        timeout(Duration::from_secs(5), async {
+            while row_mirroring(&client, &dest, &id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the row no longer mirrors");
+    }
+
+    /// Stopped with the TV's remote: the show ends here too.
+    #[tokio::test]
+    async fn a_dlna_screen_stopped_on_the_tv_ends() {
+        let _seen = crate::p2p::sightings::isolated().await;
+        let tvs = Tvs::new();
+        let fake = dlna_tv(&tvs).await;
+        let Some((client, _server, dest)) = luchd_with(tvs).await else {
+            eprintln!("no session bus: skipped");
+            return;
+        };
+        let id = first_row(&client, &dest).await;
+        call(&client, &dest, "Mirror", &(id.as_str(), "monitor"))
+            .await
+            .unwrap();
+        timeout(Duration::from_secs(10), async {
+            while fake.av.lock().unwrap().state != "PLAYING" {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("the TV plays");
+        fake.press_stop();
+        timeout(Duration::from_secs(10), async {
+            while row_mirroring(&client, &dest, &id).await {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+        })
+        .await
+        .expect("the show ended with the TV's stop");
+    }
+
+    /// A TV whose player takes no endless MPEG-TS refuses the link: Mirror says so in words, with what the TV
+    /// answered, and nothing is left running.
+    #[tokio::test]
+    async fn a_dlna_tv_that_will_not_play_the_stream_says_so_in_words() {
+        let _seen = crate::p2p::sightings::isolated().await;
+        let tvs = Tvs::new();
+        let fake = dlna_tv(&tvs).await;
+        fake.av.lock().unwrap().refuse.push(live_ts::MIME.into());
+        let Some((client, _server, dest)) = luchd_with(tvs).await else {
+            eprintln!("no session bus: skipped");
+            return;
+        };
+        let id = first_row(&client, &dest).await;
+        let e = call(&client, &dest, "Mirror", &(id.as_str(), "monitor"))
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(
+            e.contains(&format!("Living room TV {}", live_ts::LIVE_REFUSED)),
+            "{e}"
+        );
+        assert!(e.contains("714"), "{e}");
+        timeout(Duration::from_secs(5), async {
+            while row_mirroring(&client, &dest, &id).await {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("nothing left running");
+    }
+
+    /// A TV that takes the link and never fetches it: after `fetch_within` the session ends with words that say
+    /// so, and the TV is stopped; one that fetched and then failed is told as having given up.
+    #[tokio::test]
+    async fn a_tv_that_never_fetches_the_screen_is_told_so() {
+        let fake = FakeRenderer::start(36_000.0).await;
+        let d = ssdp::describe(&reqwest::Client::new(), &fake.location)
+            .await
+            .unwrap()
+            .unwrap();
+        let live = Arc::new(live_ts::Live::new(false, Box::new(|| {})).unwrap());
+        // The TV is given another link than the stream's (its own description): the stream is never fetched.
+        let (session, _states) = dlna::play(
+            &d,
+            Media {
+                url: fake.location.clone(),
+                mime: "text/xml".into(),
+                ..Default::default()
+            },
+            &reqwest::Client::new(),
+        )
+        .await
+        .unwrap();
+        let (tv_tx, tv_rx) = tokio::sync::oneshot::channel();
+        let (_cmd_tx, cmd_rx) = mpsc::channel(4);
+        let (ev_tx, mut events) = tokio::sync::broadcast::channel(64);
+        let failed: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+        tv_tx.send(session).ok().unwrap();
+        let served = tokio::spawn(live_ts::serve(
+            live,
+            tv_rx,
+            cmd_rx,
+            ev_tx,
+            Arc::new(tokio::sync::Notify::new()),
+            failed.clone(),
+            Duration::from_millis(300),
+        ));
+        let stop = timeout(Duration::from_secs(5), async {
+            loop {
+                let v = events.recv().await.unwrap();
+                if v["t"] == "stop" {
+                    return v;
+                }
+            }
+        })
+        .await
+        .expect("the session ended");
+        assert_eq!(stop["reason"], "screen_closed");
+        served.await.unwrap();
+        assert_eq!(
+            failed.lock().unwrap().as_deref(),
+            Some(live_ts::LIVE_UNFETCHED)
+        );
+        assert_eq!(fake.actions().last().map(String::as_str), Some("Stop"));
+    }
 }

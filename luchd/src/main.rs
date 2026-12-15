@@ -547,7 +547,8 @@ impl Luch {
     /// Every TV as JSON, one per row of `Receivers`: `id`, `name`, `model`, `address`, `kind` ("luch", "cast",
     /// "dlna", "miracast": the way luchd uses; a Miracast TV heard only over Wi-Fi Direct has "p2p:<its address>"), `can` (what that way does: "mirror", "media", "photo", "doc", "apps",
     /// "volume", "subs", "rate"), `control_ms` (about how long a command takes to show) and `transports`, every
-    /// way to that TV, best first, as {kind, id, can, control_ms}.
+    /// way to that TV, best first, as {kind, id, can, control_ms}; `screen_ms` where the screen shows seconds late
+    /// (DLNA's live video, tv::screen_ms), on the row when its mirroring takes that way and on that way.
     async fn devices(&self) -> String {
         let groups = self.groups().await;
         let s = self.st.lock().await;
@@ -1043,8 +1044,8 @@ impl Luch {
             )));
         }
         // A TV without Luch mirrors the best way it has (tv::RANKING): Cast Streaming, then Miracast (MS-MICE on the
-        // LAN, else Wi-Fi Direct), then AirPlay; a way picked by hand (named by its own id) goes first. A Luch
-        // receiver at the same address wins over all of them.
+        // LAN, else Wi-Fi Direct), then AirPlay, and last DLNA's live MPEG-TS; a way picked by hand (named by its own
+        // id) goes first. A Luch receiver at the same address wins over all of them.
         let groups = self.groups().await;
         let mut id = id;
         if let Some(g) = groups.iter().find(|g| g.ways.iter().any(|w| w.id == id)) {
@@ -1161,6 +1162,21 @@ impl Luch {
                         &self.st, conn, &self.tvs, &self.http, &row, d, &self.host,
                     )
                     .await;
+                }
+                // The last resort: the screen as a live MPEG-TS video the TV fetches, seconds late (tv/live_ts.rs).
+                Some(w) if w.kind == tv::Kind::Dlna => {
+                    let d = self
+                        .tvs
+                        .device(&w.id)
+                        .ok_or_else(|| fdo::Error::Failed("the TV went away".into()))?;
+                    let screen = DlnaScreen {
+                        row: &row,
+                        source: &source,
+                        requested: (width, height),
+                        host: &self.host,
+                    };
+                    return start_dlna_screen(&self.st, conn, &self.tvs, &self.http, d, screen)
+                        .await;
                 }
                 _ => {
                     return Err(fdo::Error::NotSupported(format!(
@@ -6965,6 +6981,261 @@ async fn start_live_sound(
 /// How long a speaker still being told to play gets to answer once the sound was stopped (`start_live_sound`).
 const SPEAKER_GRACE: Duration = Duration::from_secs(3);
 
+/// What a show of this screen on a DLNA TV is asked for (`start_dlna_screen`).
+struct DlnaScreen<'a> {
+    /// The TV's row id: what StopMirror and Stats name it by.
+    row: &'a str,
+    /// The source, as Mirror names it ("fast", "monitor", "window", "virtual").
+    source: &'a str,
+    /// MirrorSized's size, (0, 0) for the usual 1920x1080 box.
+    requested: (u32, u32),
+    /// This computer's name, the item's title on the TV.
+    host: &'a str,
+}
+
+/// This computer's screen on a TV that has DLNA alone, the last way to mirror (docs/other-tvs.md, "DLNA's screen"):
+/// H.264 at 30 pictures a second (`live_ts::KBPS` at most) and AAC when the sound is on, muxed into a live MPEG-TS
+/// (tv/live_ts.rs) that the TV fetches from luchd's file server. The capture runs first, so the TV's first fetch
+/// finds a stream; then the TV is told to play the link (SetAVTransportURI, Play) and is followed. It shows seconds
+/// late (`live_ts::SCREEN_MS`). A refusal, a link never fetched and a TV that gave up are told in words, as a
+/// person's answer (no error report). StopMirror stops the TV too; the TV stopped on its side ends the show.
+async fn start_dlna_screen(
+    st: &Shared,
+    conn: &Connection,
+    tvs: &Arc<tv::Tvs>,
+    http: &reqwest::Client,
+    d: tv::Device,
+    o: DlnaScreen<'_>,
+) -> fdo::Result<()> {
+    use tv::live_ts;
+    let row = o.row;
+    let source = mirror_source(o.source)?;
+    let mirror169 = o.source == "fast169";
+    let kms = o.source == "fast" || mirror169;
+    let _starting = starting(st.lock().await.mirrors.contains_key(row), row)?;
+    if kms {
+        // Not installed (LUCH-2E): said before anything is started, not as a failed helper.
+        if let Some(why) = mirror::kms_missing() {
+            return Err(fdo::Error::NotSupported(why));
+        }
+        if let Some(why) = mirror::kms_permission_missing() {
+            return Err(fdo::Error::AccessDenied(why));
+        }
+    }
+    luch_proto::crash::private(&d.name);
+    let me = tv::local_for(d.address).map_err(|e| {
+        fdo::Error::Failed(format!(
+            "{}: no address of this computer it could fetch the screen from ({e})",
+            d.name
+        ))
+    })?;
+    let sound = audio_choice(st, row).await != "off" && tv::cast_stream::aac::available();
+    // A keyframe for each connection, at once: the stream notifies, the control channel asks the encoder.
+    let keyframes = Arc::new(tokio::sync::Notify::new());
+    let asked = keyframes.clone();
+    let stream = Arc::new(
+        live_ts::Live::new(sound, Box::new(move || asked.notify_one()))
+            .map_err(fdo::Error::Failed)?,
+    );
+    let srv = files()
+        .await
+        .map_err(|e| fdo::Error::Failed(format!("cannot serve the screen: {e}")))?;
+    let token = srv.share(cast::Item::Screen(stream.clone()), d.address, live_ts::MIME);
+    let url = srv.url(me, &token, live_ts::FILE);
+    let (left, _) = mpsc::unbounded_channel();
+    let target = mirror::Target {
+        name: d.name.clone(),
+        welcome: Value::Null,
+        address: v4(d.address).into(),
+        local: None,
+        ifname: tv::ifname_of(&d).unwrap_or_default(),
+        source,
+        // A TV's player fills its screen with the picture: the 16:9 box Cast gets, with bars around another shape.
+        size: cast_mirror_size(o.requested),
+        kms,
+        codec: p::session::AVC,
+        shows: Vec::new(),
+        sizes: None,
+        niri_virtual: o.source == "virtual" && mirror::niri_virtual_available(),
+        mirror169,
+        ws: None,
+        cast: None,
+        sink: Some(mirror::Sink {
+            media: stream.clone(),
+            profile: None,
+            fps: live_ts::FPS,
+        }),
+        kbps: live_ts::KBPS,
+        // PCM from the capture, made AAC by the stream.
+        audio: sound.then(|| {
+            json!({"codec": limits::PCM, "rate": 48000, "channels": 2,
+                   "frame_ms": mirror::AUDIO_FRAME_MS})
+        }),
+        sound: limits::PCM,
+        // The TV fetches over TCP: no copies of earlier frames.
+        red: false,
+        audio_only: false,
+        virtual_scale: 1.0,
+        input: None,
+        id: row.to_string(),
+        group: None,
+        left,
+        tone: mirror::Tone::from_env(),
+        pick: x11::Pick::parse(o.source).ok().flatten(),
+    };
+    let (stop_tx, stop_rx) = mpsc::channel(4);
+    let stats = mirror::Stats::default();
+    {
+        let mut s = st.lock().await;
+        s.mirrors.insert(row.to_string(), stop_tx.clone());
+        s.stats.insert(row.to_string(), stats.clone());
+        s.sources.insert(row.to_string(), o.source.to_string());
+    }
+    changed(conn).await;
+    eprintln!(
+        "[luchd] {}: the screen over DLNA as a live MPEG-TS ({} kbit/s at most{}), about {} s late",
+        d.name,
+        live_ts::KBPS,
+        if sound { ", AAC" } else { "" },
+        live_ts::SCREEN_MS / 1000
+    );
+    let (cmd_tx, cmd_rx) = mpsc::channel(16);
+    let (ev_tx, events_rx) = broadcast::channel(64);
+    let (tv_tx, tv_rx) = oneshot::channel();
+    // What the TV did when it could not play it (live_ts::serve), told once the capture ended.
+    let failed: Arc<std::sync::Mutex<Option<String>>> = Arc::default();
+    tokio::spawn(live_ts::serve(
+        stream.clone(),
+        tv_rx,
+        cmd_rx,
+        ev_tx,
+        keyframes,
+        failed.clone(),
+        live_ts::FETCH_WITHIN,
+    ));
+    // Dropped once the capture ended (stopped here, or it broke off).
+    let (captured_tx, mut captured) = oneshot::channel::<()>();
+    {
+        let (st, conn, row, name, token, stop_tx, stream) = (
+            st.clone(),
+            conn.clone(),
+            row.to_string(),
+            d.name.clone(),
+            token.clone(),
+            stop_tx.clone(),
+            stream.clone(),
+        );
+        tokio::spawn(async move {
+            let _captured = captured_tx;
+            #[cfg(not(test))]
+            let res = {
+                // The screen is on the TV: notifications are not for everyone in the room.
+                let _quiet = quiet_session(&conn).await;
+                mirror::run(target, cmd_tx, events_rx, stop_rx, stats.clone()).await
+            };
+            #[cfg(test)]
+            let res = tests::fake_capture(target, cmd_tx, events_rx, stop_rx).await;
+            srv.unshare(&token);
+            // Every fetch of it ends: the TV sees the end of its stream.
+            stream.end();
+            eprintln!("[luchd] {name}: DLNA stream {}", stream.stats());
+            {
+                let mut s = st.lock().await;
+                s.last_stats
+                    .insert(row.clone(), stats.lock().unwrap().clone());
+                if s.mirrors
+                    .get(&row)
+                    .is_some_and(|c| c.same_channel(&stop_tx))
+                {
+                    s.mirrors.remove(&row);
+                    s.stats.remove(&row);
+                    s.sources.remove(&row);
+                }
+            }
+            changed(&conn).await;
+            let failed = failed.lock().unwrap().take();
+            match res {
+                // The TV did not fetch it, or gave up on it: an outcome the person is told, no crash.
+                Ok(_) if failed.is_some() => {
+                    let why = format!("{name} {}", failed.unwrap_or_default());
+                    eprintln!("[luchd] {why}");
+                    mirror_failed(&conn, &row, &why).await;
+                }
+                Ok(why) => {
+                    eprintln!("[luchd] {name}: mirroring ended ({why})");
+                    moving::session(&row, json!({"state": "stopped"}));
+                }
+                Err(e) => {
+                    eprintln!("[luchd] {name}: mirroring failed: {e}");
+                    if !e.is_outcome() {
+                        luch_proto::crash::error("session", &format!("DLNA screen failed: {e}"));
+                    }
+                    mirror_failed(&conn, &row, e.text()).await;
+                }
+            }
+        });
+    }
+    // The TV is told while the capture runs; a stop meanwhile gives it a moment to answer, so that it is stopped.
+    let title = format!("Luch: {}", o.host);
+    let mut capture_ended = false;
+    let played = {
+        let play = tv::dlna::play_screen(&d, &url, &title, http);
+        tokio::pin!(play);
+        tokio::select! {
+            r = &mut play => Some(r),
+            _ = &mut captured => {
+                capture_ended = true;
+                tokio::time::timeout(SPEAKER_GRACE, &mut play).await.ok()
+            }
+        }
+    };
+    let stopped_first =
+        || fdo::Error::Failed(format!("{}: the screen stopped before it played", d.name));
+    let Some(played) = played else {
+        // Let go of: the call answers at the grace's end; the TV is stopped on the side.
+        let (tv, http) = (d.clone(), http.clone());
+        tokio::spawn(async move {
+            if let Err(e) = tv::dlna::stop(&tv, &http).await {
+                eprintln!("[luchd] {}: could not stop it: {e}", tv.name);
+            }
+        });
+        return Err(stopped_first());
+    };
+    match played {
+        Ok((session, mut states)) => {
+            // The capture ended while the TV took the link (stopped, or failed): the TV stops too, and the start is
+            // no start.
+            let ours = session.clone();
+            let ended = capture_ended
+                || matches!(
+                    captured.try_recv(),
+                    Err(oneshot::error::TryRecvError::Closed)
+                );
+            let sent = if ended {
+                Err(session)
+            } else {
+                tv_tx.send(session)
+            };
+            if let Err(session) = sent {
+                let _ = session.ask(tv::Ask::Stop).await;
+                return Err(stopped_first());
+            }
+            // Its volume and its end go through the session, as a cast's do.
+            tvs.start(row, ours).await;
+            tokio::spawn(async move { while states.recv().await.is_some() {} });
+            Ok(())
+        }
+        Err(_) if capture_ended => Err(stopped_first()),
+        // The TV would not take it (its words are in `e`): the capture stops as a person's stop.
+        Err(e) => {
+            let _ = stop_tx.send(mirror::Ctl::Stop).await;
+            drop(tv_tx);
+            eprintln!("[luchd] {e}");
+            Err(fdo::Error::Failed(e))
+        }
+    }
+}
+
 // ---------- AirPlay (airplay/) ----------
 
 /// An AirPlay device in a group plays the sound: role `audio` (`both` is taken as that), never the picture.
@@ -10796,6 +11067,8 @@ mod tests {
         while events.recv().await.map_err(|e| e.to_string())?["t"] != "ready" {}
         let mut tick = tokio::time::interval(std::time::Duration::from_micros(16_667));
         let mut frame = 0u64;
+        // A keyframe asked for (a sink's request, a DLNA TV's new connection) comes next, as the encoders make it.
+        let mut asked = false;
         loop {
             tokio::select! {
                 c = ctl.recv() => if matches!(c, Some(Ctl::Stop) | None) {
@@ -10804,6 +11077,7 @@ mod tests {
                 },
                 v = events.recv() => match v {
                     Ok(v) if v["t"] == "stop" => return Ok("stopped by receiver"),
+                    Ok(v) if v["t"] == "keyframe" => asked = true,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok("control channel closed"),
                     _ => {}
                 },
@@ -10815,7 +11089,7 @@ mod tests {
                         frame += 1;
                         continue;
                     }
-                    let idr = frame.is_multiple_of(60);
+                    let idr = frame.is_multiple_of(60) || std::mem::take(&mut asked);
                     media.video(&crate::tv::wfd::tests::au(idr, 400), idr, 1_000_000 + frame * 16_667);
                     frame += 1;
                 }

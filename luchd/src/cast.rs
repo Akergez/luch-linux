@@ -58,6 +58,8 @@ pub enum Item {
     },
     /// This computer's sound as it is captured (tv/live.rs): each fetch gets it from then on, without an end.
     Live(Arc<crate::tv::live::Live>),
+    /// This computer's screen as a live MPEG-TS (tv/live_ts.rs): each fetch gets it from the next keyframe on.
+    Screen(Arc<crate::tv::live_ts::Live>),
     /// A file converted for the TV (conv.rs): our link's path after the token is `index.m3u8`, `init.mp4` or a
     /// piece, `<n>.m4s`; `master.m3u8`, a part's (`v/`, `a<k>/`) or a subtitle rendition's (`s<k>/index.m3u8`,
     /// `s<k>/0.vtt`).
@@ -219,7 +221,7 @@ impl Server {
             }
             Item::RelayFolder { .. } => Err("a folder is no picture".into()),
             Item::Conv(_) => Err("a conversion is no picture".into()),
-            Item::Live(_) => Err("a live stream has no end to read to".into()),
+            Item::Live(_) | Item::Screen(_) => Err("a live stream has no end to read to".into()),
         }
     }
 
@@ -337,6 +339,7 @@ impl Server {
                 }
                 Item::File(p) => send_file(&mut wr, p, &entry.mime, &req, &extra).await?,
                 Item::Live(l) => send_live(&mut wr, l, &req).await?,
+                Item::Screen(l) => send_screen(&mut wr, l, &req).await?,
                 Item::Conv(job) => {
                     let rest = req.path.trim_start_matches('/');
                     let rest = rest.split_once('/').map(|(_, r)| r).unwrap_or("");
@@ -513,6 +516,35 @@ impl Server {
         }
         Ok(!chunked)
     }
+}
+
+/// The screen's live MPEG-TS to a TV (tv/live_ts.rs): the head of a live DLNA stream (no length, no ranges: one
+/// asked is answered with the stream from now, as 200), then everything from the next keyframe on, each piece written
+/// as it is muxed, with Nagle off. HEAD gets the head alone and asks for no keyframe.
+async fn send_screen(
+    wr: &mut tokio::net::tcp::OwnedWriteHalf,
+    live: &Arc<crate::tv::live_ts::Live>,
+    req: &Request,
+) -> io::Result<bool> {
+    let mut head = crate::tv::live_ts::head(req.dlna_features);
+    if req.origin {
+        head = head.replacen("\r\n\r\n", "\r\nAccess-Control-Allow-Origin: *\r\n\r\n", 1);
+    }
+    if req.head {
+        wr.write_all(head.as_bytes()).await?;
+        return Ok(false);
+    }
+    // The stream is over: nothing to send (the token goes with it).
+    let Some(mut rx) = live.join() else {
+        respond(wr, 404, &[], b"").await?;
+        return Ok(false);
+    };
+    let _ = wr.as_ref().set_nodelay(true);
+    wr.write_all(head.as_bytes()).await?;
+    while let Some(b) = rx.recv().await {
+        wr.write_all(&b).await?;
+    }
+    Ok(false)
 }
 
 /// A live stream (tv/live.rs): its type and DLNA's live headers, no length, then the sound from now on until the

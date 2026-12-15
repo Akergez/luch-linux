@@ -10,6 +10,25 @@ static WAYS: LazyLock<Value> = LazyLock::new(|| {
 
 /// A way whose screen shows within this many ms is "fast": fit for games and a pen.
 const FAST_MS: u64 = 50;
+/// A screen that shows this late (ms, luchd's `screen_ms`) or later is marked slow: DLNA's live video.
+const SLOW_MS: u64 = 1000;
+
+/// Whether luchd says a row's screen (or a way's) shows seconds late (`screen_ms`).
+fn slow(v: &Value) -> bool {
+    v["screen_ms"].as_u64().is_some_and(|ms| ms >= SLOW_MS)
+}
+
+/// The badges as `list` and `ways` print them: `mirror(slow)` where the screen shows seconds late.
+fn printed(badges: &[&str], slow: bool) -> String {
+    badges
+        .iter()
+        .map(|b| match *b {
+            "mirror" if slow => "mirror(slow)",
+            b => b,
+        })
+        .collect::<Vec<_>>()
+        .join(",")
+}
 
 /// The way a transport is, from luchd's kind and id: a browser running the web receiver has a "web-" id, Miracast
 /// over the network says so in `via` or its id. None for a kind these words do not know yet.
@@ -81,6 +100,8 @@ pub struct Way {
     pub id: String,
     pub can: Vec<String>,
     pub badges: Vec<&'static str>,
+    /// Its screen shows seconds late (luchd's `screen_ms`: DLNA's live video).
+    pub slow: bool,
 }
 
 impl Way {
@@ -155,6 +176,7 @@ pub fn of(id: &str, device: &Value) -> Vec<Way> {
             let can = can_of(t, way.as_deref());
             Way {
                 badges: badges(way.as_deref(), &can, screen),
+                slow: slow(t),
                 kind: if kind.is_empty() {
                     way.clone().unwrap_or_default()
                 } else {
@@ -287,7 +309,11 @@ pub fn with_show(device: &Value) -> String {
 pub fn columns(id: &str, device: &Value) -> (String, String) {
     let ways = of(id, device);
     let tags: Vec<&str> = ways.iter().map(Way::tag).collect();
-    let mut can = ways.first().map(|w| w.badges.join(",")).unwrap_or_default();
+    // A screen seconds late (DLNA's live video, the way the row's screen takes) is marked where it is offered.
+    let mut can = ways
+        .first()
+        .map(|w| printed(&w.badges, slow(device)))
+        .unwrap_or_default();
     // Sound alone that plays seconds late (a Cast group, a DLNA speaker) says how late.
     // Only where sound alone is what the row is for (a speaker), not next to a TV's videos.
     let speaker = ways
@@ -314,7 +340,7 @@ pub fn explain(id: &str, device: &Value, name: &str) -> String {
         let badges = if w.badges.is_empty() {
             String::new()
         } else {
-            format!(" [{}]", w.badges.join(","))
+            format!(" [{}]", printed(&w.badges, w.slow))
         };
         out += &format!(
             "{} {:<9} {}{auto}{badges}\n    {}\n",
@@ -483,6 +509,32 @@ mod tests {
             "media",
             "a TV's videos are not late"
         );
+    }
+
+    /// A TV with DLNA alone shows the screen seconds late: `list` says `mirror(slow)`, and so does its way in `ways`;
+    /// a TV whose screen goes another way (Miracast) is not slow, though its DLNA way still is.
+    #[test]
+    fn a_screen_seconds_late_is_marked_slow() {
+        let dlna =
+            |can: Value| json!({"kind": "dlna", "id": "dlna:t", "can": can, "screen_ms": 3000});
+        let tv = json!({"id": "dlna:t", "kind": "dlna", "can": ["mirror", "media", "photo", "audio"],
+            "mirror": "dlna", "screen_ms": 3000, "transports": [dlna(json!(["mirror", "media", "photo", "audio"]))]});
+        assert_eq!(
+            columns("dlna:t", &tv),
+            ("dlna".to_string(), "mirror(slow),media".to_string())
+        );
+        let text = explain("dlna:t", &tv, "Kitchen TV");
+        assert!(
+            text.contains("* dlna      DLNA (automatic) [mirror(slow),media]\n    \
+                 Almost any smart TV and many speakers: videos, photos and this computer's sound; the screen too, \
+                 but several seconds late (a last resort)\n"),
+            "{text}"
+        );
+        let both = json!({"id": "dlna:t", "kind": "dlna", "can": ["mirror", "media"], "mirror": "miracast",
+            "transports": [dlna(json!(["mirror", "media"])),
+                           {"kind": "miracast", "id": "miracast:t", "can": ["mirror"], "via": "mice"}]});
+        assert_eq!(columns("dlna:t", &both).1, "mirror,media");
+        assert!(explain("dlna:t", &both, "TV").contains("[mirror(slow),media]"));
     }
 
     #[test]

@@ -1,7 +1,7 @@
 // A TV's row: a click shows the screen the way last picked for it, stops what it shows, or opens its options.
 import {test} from 'node:test';
 import assert from 'node:assert/strict';
-import {sources, preferred, click, parsePicked, serializePicked, label, controls, moves, speakersLast, soundWords} from '../luch@toxblh.github.io/rows.js';
+import {sources, preferred, click, parsePicked, serializePicked, label, controls, moves, speakersLast, soundWords, slowScreen} from '../luch@toxblh.github.io/rows.js';
 
 const luch = {canMirror: true};
 
@@ -100,4 +100,13 @@ test('a greyed entry says why in the menu\'s language', () => {
     const ru = {'cannot show this screen': 'не может показать этот экран'};
     assert.deepEqual(moves(device, ru).map(m => m.label), ['Kitchen TV — не может показать этот экран', 'Hall TV — something new']);
     assert.equal(moves(device)[0].label, 'Kitchen TV — cannot show this screen');
+});
+
+test('a screen that shows seconds late says so: DLNA as the way luchd takes, or picked by hand', () => {
+    assert.equal(slowScreen({forced: false, kind: 'dlna'}, {screen_ms: 3000}), true);
+    assert.equal(slowScreen({forced: false, kind: 'dlna'}, {screen_ms: 300}), false);
+    assert.equal(slowScreen({forced: false, kind: 'dlna'}, {mirror: 'miracast'}), false, 'mirrors over another way');
+    assert.equal(slowScreen({forced: true, kind: 'dlna'}, {mirror: 'miracast'}), true);
+    assert.equal(slowScreen({forced: true, kind: 'miracast'}, {screen_ms: 3000}), false);
+    assert.equal(slowScreen(undefined, undefined), false);
 });

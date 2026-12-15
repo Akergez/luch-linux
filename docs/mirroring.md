@@ -37,7 +37,8 @@ with `luchctl find miracast`, the TV asks "Allow?" the first time), or over the 
 Display, some TVs and adapters). AirPlay speakers, TVs, Apple TVs and Macs are listed too and play this computer's
 sound (`luchctl mirror <r> audio`), alone or several in step; an Apple TV or an AirPlay 2 TV (LG, Samsung, Sony,
 Vizio) also shows this screen (`luchctl mirror <r>`) and plays cast videos and links; devices that mirror only with
-Apple's FairPlay are told so ([airplay.md](airplay.md)). Presenting with a presenter view: [presenting.md](presenting.md).
+Apple's FairPlay are told so ([airplay.md](airplay.md)). A TV with DLNA alone shows the screen too, as a live video
+several seconds late, the last way luchd takes (for slides, not for a mouse: [other-tvs.md](other-tvs.md)). Presenting with a presenter view: [presenting.md](presenting.md).
 
 **Control from the receiver.** A tablet or phone running the receiver can drive this desktop: real multitouch
 where you see it, or a touchpad mode. A stylus works with pressure where uinput is allowed. A keyboard, mouse or

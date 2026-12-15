@@ -172,6 +172,16 @@ export function soundWords(base, soundMs, late) {
     return late(Math.round(soundMs / 1000));
 }
 
+/**
+ * Whether the screen shows seconds late on this row, so that it says so wherever it is offered: over DLNA, as a
+ * live video (luchd's `screen_ms` on the row, the way its screen takes; or a DLNA way picked by hand, `view`).
+ */
+export function slowScreen(view, device) {
+    if (view?.forced)
+        return view.kind === 'dlna';
+    return typeof device?.screen_ms === 'number' && device.screen_ms >= 1000;
+}
+
 /** A TV without Luch: luchd's ids say the way. */
 export function isTv(id) {
     return /^(cast|dlna|airplay|miracast):/.test(id);

@@ -117,7 +117,8 @@ test('a row shows the way luchd picked, every way with its line, the automatic o
     assert.deepEqual(v.ways.map(x => [x.way, x.auto, x.chosen]), [['cast', true, true], ['dlna', false, false]]);
     // Cast without Cast Streaming cannot show the screen: its line says what it does instead.
     assert.equal(v.ways[0].line, shared.ways.cast.line_no_mirror.en);
-    assert.equal(v.ways[1].line, shared.ways.dlna.line.en);
+    // DLNA as an older luchd gives it, without the screen: its line says what it does instead.
+    assert.equal(v.ways[1].line, shared.ways.dlna.line_no_mirror.en);
     assert.equal(Ways.castOptions(v), '');
     assert.deepEqual(Ways.missing(v, Ways.words('en')), ['Google Cast cannot show this screen']);
 });
@@ -143,7 +144,9 @@ test('without Devices (an older luchd) the id tells the way', () => {
     const dlna = Ways.rowView('dlna:5f1c', undefined, undefined, 'ru');
     assert.equal(dlna.way, 'dlna');
     assert.equal(dlna.ways.length, 1);
-    assert.deepEqual(Ways.missing(dlna, Ways.words('ru')), ['Через DLNA экран не показать']);
+    // DLNA shows the screen too, seconds late: its line says so (the menu offers it only when luchd does).
+    assert.deepEqual(Ways.missing(dlna, Ways.words('ru')), []);
+    assert.match(dlna.line, /с задержкой в несколько секунд/);
     const roku = Ways.rowView('roku:1', {id: 'roku:1', kind: 'roku', can: ['media']}, undefined, 'en');
     assert.equal(roku.way, null);
     assert.equal(roku.name, 'roku');

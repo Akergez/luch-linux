@@ -16,7 +16,8 @@ use tokio::sync::broadcast;
 
 use crate::tv;
 
-/// The ways luchd mirrors this screen to (`Mirror`): DLNA shows no screen.
+/// The ways a show of this screen may move to (`MoveShow`): not DLNA, whose screen is seconds late (tv/live_ts.rs), a
+/// last resort `Mirror` takes only for a TV that has nothing else.
 pub const MIRRORS: [&str; 4] = ["luch", "cast", "miracast", "airplay"];
 
 /// What this computer cast to a TV, to cast it again on another one: under the id it plays under (a Luch receiver's

@@ -70,16 +70,23 @@ test('TVs without Luch are told by their id', () => {
     assert.ok(isTv('airplay:a28cc9004060'));
     // Which ways of showing each kind of TV offers is rows.js's (tests/rows.test.mjs): the row hands it the kind,
     // and whether Devices says the device has a screen (an AirPlay speaker has none).
-    assert.match(ext, /canMirror: canMirror\(id\) && view\.can\.includes\('mirror'\), airplay: view\.kind === 'airplay', miracast: view\.kind === 'miracast',\n\s+screen: device\?\.screen,/);
+    assert.match(ext, /canMirror: canMirror\(id, device\) && view\.can\.includes\('mirror'\), airplay: view\.kind === 'airplay', miracast: view\.kind === 'miracast',\n\s+screen: device\?\.screen,/);
     assert.match(ext, /const device = this\._devices\.get\(id\);/);
     assert.match(ext, /for \(const source of Rows\.sources\(tv\)\)/);
 });
 
-test('a TV with Cast offers mirroring, a DLNA one does not', () => {
-    const canMirror = new Function('id', ext.match(/function canMirror\(id\) \{([\s\S]*?)\n\}/)[1]);
+test('a TV with Cast offers mirroring, a DLNA one only when luchd says it mirrors there (its live video)', () => {
+    const canMirror = new Function('id', 'device', ext.match(/function canMirror\(id, device\) \{([\s\S]*?)\n\}/)[1]);
     assert.ok(canMirror('cast:1c4f3a2b9d8e7f60a1b2c3d4e5f60718'));
     assert.ok(canMirror('3f0c2a8e-9d1b-4c7e-8a55-0b6f2d9e1c47'));
-    assert.ok(!canMirror('dlna:5f1c2e3d-0000-1000-8000-0123456789ab'));
+    assert.ok(!canMirror('dlna:5f1c2e3d-0000-1000-8000-0123456789ab'), 'an older luchd, without Devices');
+    assert.ok(!canMirror('dlna:5f1c2e3d-0000-1000-8000-0123456789ab', {can: ['media', 'audio']}));
+    assert.ok(canMirror('dlna:5f1c2e3d-0000-1000-8000-0123456789ab', {can: ['mirror', 'media'], screen_ms: 3000}));
+    // A screen seconds late says so where it is offered: the first way of showing and the row's line.
+    assert.match(ext, /source === 'fast' && slow \? T\.screenSlow : SOURCE_WORDS\[source\]/);
+    assert.match(ext, /screenSlow: 'Screen \(DLNA\): several seconds late',/);
+    assert.match(ext, /screenSlow: 'Экран \(DLNA\): задержка несколько секунд',/);
+    assert.match(ext, /screenSlow: 'Екран \(DLNA\): затримка кілька секунд',/);
     assert.match(ext, /const what = Rows\.click\(tv, this\._picked\.get\(id\)\);/);
     const tvs = readFileSync(new URL('../../luchd/src/tv/mod.rs', import.meta.url), 'utf8');
     assert.match(tvs, /Kind::Cast => &\[\s*"mirror"/);
@@ -113,7 +120,7 @@ test('one code dialog a receiver, closed when the pairing ends another way', () 
 });
 
 test('a Miracast sink is offered mirroring and nothing it cannot do', () => {
-    const mirrors = new Function('id', ext.match(/function canMirror\(id\) \{([\s\S]*?)\n\}/)[1]);
+    const mirrors = new Function('id', 'device', ext.match(/function canMirror\(id, device\) \{([\s\S]*?)\n\}/)[1]);
     assert.ok(mirrors('miracast:5f1c2e3d-0000-1000-8000-0123456789ab'));
     assert.ok(mirrors('3f0c2a8e-9d1b-4c7e-8a55-0b6f2d9e1c47'));
     assert.ok(!mirrors('dlna:5f1c2e3d-0000-1000-8000-0123456789ab'));
