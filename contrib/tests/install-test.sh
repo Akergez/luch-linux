@@ -26,19 +26,22 @@ limit() { # seconds what command...: runs it with no input (a question gets no a
     fail "$l_what failed ($l_code)"
 }
 # ALT: the image's mirror (ftp.altlinux.org), else the next of the mirrors its sources.list.d lists, whichever
-# answers apt-get update in time; that mirror then serves every package, install.sh's too.
+# answers apt-get update in time and then gives a package too (2026-12-16: mirror.yandex.ru served the lists over
+# http but its packages only over TLS, "Wrong method (without TLS)"); that mirror then serves every package,
+# install.sh's too.
 alt_mirror() {
     for m in http://ftp.altlinux.org/pub/distributions/ALTLinux http://mirror.yandex.ru/altlinux \
         http://distrib-coffee.ipsl.jussieu.fr/pub/linux/altlinux http://mirror.cs.msu.ru/alt; do
         sed -i -E "s|^(rpm \[alt\]) [^ ]+ |\1 $m |" /etc/apt/sources.list.d/alt.list
         t0=$(date +%s)
-        if timeout 180 apt-get update -qq </dev/null; then
+        if timeout 180 apt-get update -qq </dev/null &&
+            timeout 180 apt-get install -y -qq --download-only "$@" </dev/null >/dev/null; then
             echo "ALT mirror: $m ($(($(date +%s) - t0)) s)"
             return 0
         fi
-        echo "::warning::ALT mirror $m: apt-get update failed or took over 180 s, trying the next"
+        echo "::warning::ALT mirror $m: no lists or no packages within 180 s, trying the next"
     done
-    fail "no ALT Sisyphus mirror answered apt-get update within 180 s"
+    fail "no ALT Sisyphus mirror gave its lists and packages within 180 s"
 }
 
 say "tools for the test (not Luch's dependencies: install.sh brings those)"
@@ -55,9 +58,11 @@ case $ID in
         limit 600 "the test's tools" pacman -Sy --noconfirm --needed sudo curl python dbus binutils >/dev/null ;;
     # dpkg as on ALT KDE, where install.sh once took ALT for Debian.
     altlinux)
-        alt_mirror
-        limit 600 "the test's tools" apt-get install -y -qq sudo su glibc-utils curl python3 dbus binutils shadow-utils \
-            dpkg >/dev/null ;;
+        alt_tools="sudo su glibc-utils curl python3 dbus binutils shadow-utils dpkg"
+        # shellcheck disable=SC2086 # a list of packages
+        alt_mirror $alt_tools
+        # shellcheck disable=SC2086
+        limit 600 "the test's tools" apt-get install -y -qq $alt_tools >/dev/null ;;
     *) echo "unknown distribution $ID" >&2; exit 2 ;;
 esac
 id "$U" >/dev/null 2>&1 || useradd -m -s /bin/sh "$U"
