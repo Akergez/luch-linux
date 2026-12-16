@@ -120,7 +120,7 @@ impl Video {
             .iter()
             .find(|c| c.0 == codec)
             .ok_or_else(|| format!("no decoder for {codec}"))?;
-        let dec = best_decoder(caps).ok_or_else(|| format!("no decoder for {codec}"))?;
+        let dec = best_decoder(caps).ok_or_else(|| no_decoder(codec, &os_release()))?;
         let caps = match codec {
             AV1 => "video/x-av1,stream-format=obu-stream,alignment=tu".to_string(),
             _ => format!("{caps},stream-format=byte-stream,alignment=au"),
@@ -507,6 +507,44 @@ impl Drop for Audio {
     }
 }
 
+/// Why a codec has no decoder here, with the package that brings one (LUCH-8J: Fedora ships no H.264 decoder,
+/// the sender saw only "no decoder for video/avc"). The text goes to the sender too, which shows it.
+fn no_decoder(codec: &str, os_release: &str) -> String {
+    let field = |key: &str| {
+        os_release
+            .lines()
+            .find_map(|l| l.strip_prefix(key)?.strip_prefix('='))
+            .map(|v| v.trim_matches('"').to_lowercase())
+            .unwrap_or_default()
+    };
+    let family = format!("{} {}", field("ID"), field("ID_LIKE"));
+    let has = |id: &str| family.split_whitespace().any(|w| w == id);
+    let package = if has("fedora") {
+        if codec == AVC {
+            "gstreamer1-plugin-openh264, or gstreamer1-plugin-libav from RPM Fusion"
+        } else {
+            "gstreamer1-plugin-libav from RPM Fusion"
+        }
+    } else if has("debian") || has("ubuntu") {
+        "gstreamer1.0-libav"
+    } else if has("arch") {
+        "gst-libav"
+    } else if has("altlinux") {
+        "gst-libav"
+    } else if has("opensuse") || has("suse") {
+        "gstreamer-plugins-libav"
+    } else {
+        "GStreamer's libav plugin (gst-libav)"
+    };
+    format!("no decoder for {codec} on the receiver: install {package}")
+}
+
+fn os_release() -> String {
+    std::fs::read_to_string("/etc/os-release")
+        .or_else(|_| std::fs::read_to_string("/usr/lib/os-release"))
+        .unwrap_or_default()
+}
+
 /// The codecs this receiver takes: MIME type, GStreamer caps, parser.
 const CODECS: [(&str, &str, &str); 3] = [
     (AVC, "video/x-h264", "h264parse"),
@@ -591,6 +629,27 @@ fn ten_bit(caps: &str) -> bool {
 mod tests {
     use super::*;
     use gstreamer_video as gst_video;
+
+    /// LUCH-8J: without a decoder the receiver names the package that brings one, by the distribution's family.
+    #[test]
+    fn no_decoder_names_the_package() {
+        let fedora = "NAME=\"Fedora Linux\"\nID=fedora\nVERSION_ID=43\n";
+        assert_eq!(
+            no_decoder(AVC, fedora),
+            "no decoder for video/avc on the receiver: install gstreamer1-plugin-openh264, or gstreamer1-plugin-libav from RPM Fusion"
+        );
+        assert!(
+            no_decoder(HEVC, fedora).ends_with("install gstreamer1-plugin-libav from RPM Fusion")
+        );
+        let bazzite = "ID=bazzite\nID_LIKE=\"fedora\"\n";
+        assert!(no_decoder(AVC, bazzite).contains("openh264"));
+        assert!(
+            no_decoder(AVC, "ID=ubuntu\nID_LIKE=debian\n").ends_with("install gstreamer1.0-libav")
+        );
+        assert!(no_decoder(AVC, "ID=cachyos\nID_LIKE=arch\n").ends_with("install gst-libav"));
+        assert!(no_decoder(AV1, "ID=altlinux\n").ends_with("install gst-libav"));
+        assert!(no_decoder(AVC, "").ends_with("install GStreamer's libav plugin (gst-libav)"));
+    }
 
     fn dec(mime: &'static str, hardware: bool) -> Decoder {
         Decoder {
