@@ -26,14 +26,16 @@ limit() { # seconds what command...: runs it with no input (a question gets no a
     fail "$l_what failed ($l_code)"
 }
 # ALT: the image's mirror (ftp.altlinux.org), else the next of the mirrors its sources.list.d lists, whichever
-# answers apt-get update in time and then gives a package too (2026-12-16: mirror.yandex.ru served the lists over
-# http but its packages only over TLS, "Wrong method (without TLS)"); that mirror then serves every package,
-# install.sh's too.
+# answers apt-get update in time and then gives packages too, a big one among them (2026-12-16: mirror.yandex.ru
+# served the lists and small packages over http but sent the big ones to its CDN over TLS, which ALT's apt without
+# apt-https refuses, "Wrong method (without TLS)"; distrib-coffee lagged behind its lists); that mirror then serves
+# every package, install.sh's too.
 alt_mirror() {
-    for m in http://ftp.altlinux.org/pub/distributions/ALTLinux http://mirror.yandex.ru/altlinux \
-        http://distrib-coffee.ipsl.jussieu.fr/pub/linux/altlinux http://mirror.cs.msu.ru/alt; do
+    for m in http://ftp.altlinux.org/pub/distributions/ALTLinux http://mirror.cs.msu.ru/alt \
+        http://mirror.mephi.ru/ALTLinux http://mirror.datacenter.by/pub/ALTLinux http://mirror.yandex.ru/altlinux; do
         sed -i -E "s|^(rpm \[alt\]) [^ ]+ |\1 $m |" /etc/apt/sources.list.d/alt.list
         t0=$(date +%s)
+        # apt-get update answers 0 when an index failed (datacenter.by has no aarch64): the packages are not found then.
         if timeout 180 apt-get update -qq </dev/null &&
             timeout 180 apt-get install -y -qq --download-only "$@" </dev/null >/dev/null; then
             echo "ALT mirror: $m ($(($(date +%s) - t0)) s)"
@@ -59,8 +61,8 @@ case $ID in
     # dpkg as on ALT KDE, where install.sh once took ALT for Debian.
     altlinux)
         alt_tools="sudo su glibc-utils curl python3 dbus binutils shadow-utils dpkg"
-        # shellcheck disable=SC2086 # a list of packages
-        alt_mirror $alt_tools
+        # shellcheck disable=SC2086 # a list of packages; libGLX-mesa (install.sh's, 1 MB+) is the big one
+        alt_mirror $alt_tools libGLX-mesa
         # shellcheck disable=SC2086
         limit 600 "the test's tools" apt-get install -y -qq $alt_tools >/dev/null ;;
     *) echo "unknown distribution $ID" >&2; exit 2 ;;
