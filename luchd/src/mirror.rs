@@ -1606,6 +1606,46 @@ pub fn niri_virtual_available() -> bool {
     std::env::var_os("NIRI_SOCKET").is_some()
         && std::env::var_os("PATH")
             .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("niri-virtual").is_file()))
+        && niri_virtual_answers(std::path::Path::new("niri-virtual"))
+}
+
+/// Whether the niri-virtual on PATH is one that makes outputs and reaches this Niri. Found on PATH is not enough
+/// (LUCH-90..92): a copy saved with Windows line ends ("env: 'bash\r'"), a build without virtual outputs
+/// ("unrecognized subcommand 'create-virtual-output'"), one that cannot reach the running Niri's socket. Each
+/// ended the show at its start; without it the "virtual" source is not offered and the others serve.
+fn niri_virtual_answers(tool: &std::path::Path) -> bool {
+    use std::process::{Command, Stdio};
+    let run = |args: &[&str]| -> Option<String> {
+        let mut child = Command::new(tool)
+            .args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .spawn()
+            .ok()?;
+        // A hung tool must not hold the sources list up.
+        let until = std::time::Instant::now() + Duration::from_secs(2);
+        loop {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let mut out = String::new();
+                    use std::io::Read;
+                    child.stdout.take()?.read_to_string(&mut out).ok()?;
+                    return status.success().then_some(out);
+                }
+                Ok(None) if std::time::Instant::now() < until => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                _ => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+            }
+        }
+    };
+    run(&["msg", "--help"]).is_some_and(|help| help.contains("create-virtual-output"))
+        && run(&["msg", "version"]).is_some()
 }
 
 async fn niri_virtual(name: &str, (w, h): (u32, u32)) -> Result<NiriVirtual, String> {
@@ -7059,6 +7099,50 @@ fn kms_gone(
 #[cfg(test)]
 mod tests {
     use super::Pacer;
+
+    /// LUCH-90..92: only a niri-virtual that has virtual outputs and reaches Niri offers the "virtual" source; a
+    /// copy with Windows line ends, an old build, one without the socket, one that hangs do not.
+    #[test]
+    fn niri_virtual_is_offered_only_when_it_answers() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("luchd-niri-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tool = |name: &str, body: &str| {
+            let p = dir.join(name);
+            std::fs::write(&p, body).unwrap();
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        let help = "Usage: niri msg <COMMAND>\\n\\nCommands:\\n  version\\n  outputs\\n  create-virtual-output\\n";
+        let good = tool(
+            "good",
+            &format!("#!/bin/sh\ncase \"$2\" in --help) printf '{help}';; version) echo 'Compositor: 25.08';; esac\n"),
+        );
+        let crlf = tool(
+            "crlf",
+            &format!("#!/bin/sh\r\ncase \"$2\" in --help) printf '{help}';; esac\r\n"),
+        );
+        let old = tool(
+            "old",
+            "#!/bin/sh\ncase \"$2\" in --help) printf 'Commands:\\n  version\\n  outputs\\n';; version) echo ok;; esac\n",
+        );
+        let no_socket = tool(
+            "no-socket",
+            &format!(
+                "#!/bin/sh\ncase \"$2\" in --help) printf '{help}';; version) echo 'Error: error connecting to the niri socket' >&2; exit 1;; esac\n"
+            ),
+        );
+        let hangs = tool("hangs", "#!/bin/sh\nsleep 30\n");
+        assert!(super::niri_virtual_answers(&good));
+        assert!(!super::niri_virtual_answers(&crlf));
+        assert!(!super::niri_virtual_answers(&old));
+        assert!(!super::niri_virtual_answers(&no_socket));
+        let t = std::time::Instant::now();
+        assert!(!super::niri_virtual_answers(&hangs));
+        assert!(t.elapsed() < std::time::Duration::from_secs(4));
+        assert!(!super::niri_virtual_answers(&dir.join("missing")));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     /// sender_stats' capture (PROTOCOL.md 4, "When sound comes and no picture"): screen_off when the screen saver
     /// says so, the screen when it says it is on and a screen is shared, nothing a window or sound only can say; what
