@@ -166,6 +166,8 @@ pub struct St {
     /// Activations during which NetworkManager drops the device and makes it anew, ready, at the path given: the
     /// one named is gone by then (UnknownDevice).
     pub moves: Vec<&'static str>,
+    /// Frequencies wpa_supplicant's Connect refuses ("connect failed due to unsupported channel.").
+    pub unsupported: Vec<u32>,
 }
 
 impl St {
@@ -749,6 +751,12 @@ impl WP2p {
             .ok_or_else(|| fdo::Error::InvalidArgs("no such peer".into()))?;
         self.0
             .note(format!("wpas connect freq={}", arg(&args, "frequency")));
+        let freq: Option<u32> = arg(&args, "frequency").parse().ok();
+        if freq.is_some_and(|f| self.0.with(|s| s.unsupported.contains(&f))) {
+            return Err(fdo::Error::Failed(
+                "connect failed due to unsupported channel.".into(),
+            ));
+        }
         let intent = arg(&args, "go_intent").parse().unwrap_or(7);
         self.0.connect(
             "us",

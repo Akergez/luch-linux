@@ -268,6 +268,9 @@ pub struct Want {
     pub within: Duration,
     /// Which try this is (0 the first): a later one may ask for the other role (`plan`).
     pub attempt: u8,
+    /// wpa_supplicant refused the channel picked ("unsupported channel": an Intel radio on a 5 GHz network refuses
+    /// a group of its own there, LUCH-9M): no channel is asked for and the TV owns the group, on one it can.
+    pub any_channel: bool,
 }
 
 /// A group with a TV that is up.
@@ -551,7 +554,19 @@ impl P2p {
 
     /// How to connect to `sink`: join the group it keeps; otherwise own the group when that keeps the radio on one
     /// channel (the Wi-Fi network's), and leave it to the negotiation when it does not.
-    pub fn plan(&self, sink: &Sink, attempt: u8) -> Plan {
+    pub fn plan(&self, sink: &Sink, want: &Want) -> Plan {
+        if want.any_channel {
+            return Plan {
+                join: sink.owner,
+                intent: LEAVE,
+                channel: channel::Pick {
+                    freq: None,
+                    same: false,
+                    why: "wpa_supplicant refused the channel picked: the TV chooses one".into(),
+                },
+            };
+        }
+        let attempt = want.attempt;
         let channel = channel::pick_go(self.sta, self.phy.as_ref());
         let keeps = self
             .phy
@@ -592,7 +607,7 @@ impl P2p {
         let mut sink = sink.clone();
         let (plan, events) = match &self.wpas {
             Some(w) => {
-                let plan = self.plan(&sink, want.attempt);
+                let plan = self.plan(&sink, want);
                 if let Err(e) = w.set_wfd_ies(&ies).await {
                     eprintln!("[luchd] p2p: our WFD IE not set: {e}");
                 }

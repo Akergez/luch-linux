@@ -187,10 +187,12 @@ pub async fn open(
         None => None,
     };
     let mut attempt = 0;
+    let mut any_channel = false;
     let group = loop {
         let claim = Claim::take(&sink.name)?.with(&sink.addr);
         let want = Want {
             attempt,
+            any_channel,
             ..want.clone()
         };
         let tried = match p2p.connect(sink, &want, &step).await {
@@ -205,7 +207,11 @@ pub async fn open(
         };
         match tried {
             Ok(g) => break g,
-            Err(e) if attempt + 1 < ATTEMPTS && worth_again(&e) => {
+            Err(e)
+                if attempt + 1 < ATTEMPTS
+                    && (worth_again(&e) || (!any_channel && channel_refused(&e))) =>
+            {
+                any_channel |= channel_refused(&e);
                 attempt += 1;
                 eprintln!(
                     "[luchd] p2p: {}: {e}: try {} of {ATTEMPTS}",
@@ -236,6 +242,12 @@ pub fn worth_again(e: &str) -> bool {
     ]
     .iter()
     .any(|w| e.contains(w))
+}
+
+/// wpa_supplicant would not make a group on the channel asked for (`ConnectChannelUnsupported`): worth a try with
+/// the channel left to the TV.
+pub fn channel_refused(e: &str) -> bool {
+    e.contains("ConnectChannelUnsupported") || e.contains("unsupported channel")
 }
 
 /// A group with a TV, as the way to it for the WFD session.

@@ -434,6 +434,12 @@ fn each_try_asks_for_a_role_and_only_a_group_that_did_not_come_up_is_tried_again
         "[TV] Samsung 7 Series (50) joined the group but took no address from this computer within 20 s: a firewall"
     ));
     assert!(session::worth_again(&nm::failure(0, "TV")));
+    assert!(session::channel_refused(
+        "wpa_supplicant would not connect to 43\" Crystal UHD: fi.w1.wpa_supplicant1.ConnectChannelUnsupported: connect failed due to unsupported channel."
+    ));
+    assert!(!session::worth_again(
+        "wpa_supplicant would not connect to TV: connect failed due to unsupported channel."
+    ));
     assert!(!session::worth_again(
         "Living room TV refused this computer (Deny on the TV)"
     ));
@@ -441,4 +447,45 @@ fn each_try_asks_for_a_role_and_only_a_group_that_did_not_come_up_is_tried_again
         "TV did not let this computer in within 60 s: answer Allow on the TV, then try again"
     ));
     assert_eq!(session::ATTEMPTS, 3);
+}
+
+/// LUCH-9M: an Intel radio on a 5 GHz network refuses a group of its own on that channel ("connect failed due to
+/// unsupported channel"). The next try asks for no channel and leaves the group to the TV, and the show plays.
+#[tokio::test]
+async fn a_channel_refused_by_wpa_supplicant_is_left_to_the_tv_on_the_next_try() {
+    let _radio = radio().await;
+    let Some(r) = rig(true, |s| {
+        s.subnet = [127, 0, 76];
+        s.unsupported = vec![2462];
+    })
+    .await
+    else {
+        return;
+    };
+    let mut r = r;
+    r.names.owner = Ipv4Addr::new(127, 0, 76, 1);
+    let p = Arc::new(P2p::open(&r.client, &r.names).await.unwrap());
+    let samsung = sink(&p, SAMSUNG).await;
+    // The TV owns the group on the second try: it is .1.
+    let at = Ipv4Addr::new(127, 0, 76, 1);
+    let mut fake = tv(&r, at, profile(SAMSUNG_AGENT, SAMSUNG_M3)).await;
+    let (says, say) = said();
+    let o = open(&p, &samsung, &say).await.unwrap();
+    assert!(
+        says.lock().unwrap().contains(&Say::Retrying),
+        "{:?}",
+        says.lock().unwrap()
+    );
+    let calls = r.world.calls();
+    assert!(
+        calls.contains(&"wpas connect freq=2462".into()),
+        "{calls:?}"
+    );
+    assert!(calls.contains(&"wpas connect freq=-".into()), "{calls:?}");
+    assert!(
+        calls.contains(&"connect by us to [TV] Samsung 7 Series join=false intent=0".into()),
+        "{calls:?}"
+    );
+    fake.until(|s| *s == Seen::Playing).await;
+    drop(o);
 }

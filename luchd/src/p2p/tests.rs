@@ -129,6 +129,7 @@ pub(crate) fn want(within: Duration) -> Want {
         rtsp_port: 7236,
         within,
         attempt: 0,
+        any_channel: false,
     }
 }
 
@@ -235,7 +236,7 @@ async fn a_samsung_like_tv_negotiates_and_we_own_the_group_on_our_channel() {
     let p = P2p::open(&r.client, &r.names).await.unwrap();
     let tv = sink(&p, SAMSUNG).await;
     // On 2.4 GHz channel 11, where this Intel radio may start a group: own it there.
-    let plan = p.plan(&tv, 0);
+    let plan = p.plan(&tv, &want(Duration::from_secs(1)));
     assert_eq!(
         (plan.join, plan.intent, plan.channel.freq, plan.channel.same),
         (false, 14, Some(2462), true)
@@ -379,7 +380,7 @@ async fn a_roku_like_tv_that_keeps_its_group_is_joined() {
     };
     let p = P2p::open(&r.client, &r.names).await.unwrap();
     let tv = sink(&p, ROKU).await;
-    assert!(p.plan(&tv, 0).join);
+    assert!(p.plan(&tv, &want(Duration::from_secs(1))).join);
     let (seen, progress) = steps();
     let link = p
         .connect(&tv, &want(Duration::from_secs(10)), &progress)

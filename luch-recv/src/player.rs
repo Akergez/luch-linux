@@ -527,9 +527,7 @@ fn no_decoder(codec: &str, os_release: &str) -> String {
         }
     } else if has("debian") || has("ubuntu") {
         "gstreamer1.0-libav"
-    } else if has("arch") {
-        "gst-libav"
-    } else if has("altlinux") {
+    } else if has("arch") || has("altlinux") {
         "gst-libav"
     } else if has("opensuse") || has("suse") {
         "gstreamer-plugins-libav"
