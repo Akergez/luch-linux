@@ -12,13 +12,13 @@ pub mod no_picture;
 pub mod opus;
 #[cfg(feature = "gst")]
 pub mod player;
-#[cfg(feature = "gst")]
-pub mod wayland_host;
 pub mod playout;
 pub mod session;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;
 pub mod tls;
+#[cfg(feature = "gst")]
+pub mod wayland_host;
 
 use std::{net::Ipv4Addr, path::PathBuf, sync::Arc};
 use tokio::net::TcpListener;
