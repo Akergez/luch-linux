@@ -1580,7 +1580,8 @@ pub fn available_sources() -> Vec<&'static str> {
     let niri = std::env::var_os("NIRI_SOCKET").is_some() && on_path("niri");
     let mut v = Vec::new();
     let kms_set = std::env::var_os("LUCH_KMS").is_some_and(|p| std::path::Path::new(&p).is_file());
-    if kms_set || on_path("luch-kms") || kms_socket().is_some() {
+    if (kms_set || on_path("luch-kms") || kms_socket().is_some()) && kms_reads(&crate::log::cards())
+    {
         v.push("fast");
         if niri {
             v.push("fast169");
@@ -1591,6 +1592,13 @@ pub fn available_sources() -> Vec<&'static str> {
     }
     v.extend(["monitor", "window"]);
     v
+}
+
+/// Whether luch-kms can read a screen of these GPUs (`log::cards`: vendor, kernel driver): not when nouveau drives
+/// every one, whose tiled pictures it gets none of (LUCH-9K, 9L: no first picture, and the show ended). Not knowing
+/// the GPUs leaves the fast mode offered.
+fn kms_reads(cards: &[(String, String)]) -> bool {
+    cards.is_empty() || cards.iter().any(|(_, driver)| driver != "nouveau")
 }
 
 async fn niri_outputs() -> Option<Value> {
@@ -7102,6 +7110,18 @@ mod tests {
 
     /// LUCH-90..92: only a niri-virtual that has virtual outputs and reaches Niri offers the "virtual" source; a
     /// copy with Windows line ends, an old build, one without the socket, one that hangs do not.
+    #[test]
+    fn the_fast_mode_is_not_offered_where_nouveau_drives_every_screen() {
+        let card = |d: &str| ("0x10de".to_string(), d.to_string());
+        assert!(!kms_reads(&[card("nouveau")]));
+        assert!(kms_reads(&[
+            card("nouveau"),
+            ("0x8086".into(), "i915".into())
+        ]));
+        assert!(kms_reads(&[card("nvidia")]));
+        assert!(kms_reads(&[]));
+    }
+
     #[test]
     fn niri_virtual_is_offered_only_when_it_answers() {
         use std::os::unix::fs::PermissionsExt;

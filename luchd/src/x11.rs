@@ -1258,3 +1258,81 @@ mod tests {
         assert_eq!(screens_json(Route::Portal, &[], &[])["route"], "portal");
     }
 }
+
+/// The display of an X11 session luchd was started in without DISPLAY (LUCH-93: Slackware's KDE on X11, the
+/// screencast portal failing and no X server to fall back to): the only X server's socket in /tmp/.X11-unix (`X0` →
+/// ":0"). None when DISPLAY is set, the session is not X11, or there is no one server to pick.
+pub fn display_to_guess(
+    session_type: &str,
+    wayland_display: &str,
+    display: &str,
+    sockets: &[String],
+) -> Option<String> {
+    if !display.is_empty() || session_type != "x11" || !wayland_display.is_empty() {
+        return None;
+    }
+    let mut servers = sockets.iter().filter_map(|s| {
+        s.strip_prefix('X')
+            .filter(|n| !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()))
+    });
+    match (servers.next(), servers.next()) {
+        (Some(n), None) => Some(format!(":{n}")),
+        _ => None,
+    }
+}
+
+/// DISPLAY (and XAUTHORITY, ~/.Xauthority when it is there) from `display_to_guess`, before any thread starts.
+pub fn guess_display() {
+    let var = |n: &str| std::env::var(n).unwrap_or_default();
+    let sockets: Vec<String> = std::fs::read_dir("/tmp/.X11-unix")
+        .map(|d| {
+            d.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    let Some(d) = display_to_guess(
+        &var("XDG_SESSION_TYPE"),
+        &var("WAYLAND_DISPLAY"),
+        &var("DISPLAY"),
+        &sockets,
+    ) else {
+        return;
+    };
+    eprintln!("[luchd] an X11 session without DISPLAY: the X server at {d}");
+    std::env::set_var("DISPLAY", &d);
+    if var("XAUTHORITY").is_empty() {
+        if let Some(a) = std::env::var_os("HOME")
+            .map(|h| std::path::Path::new(&h).join(".Xauthority"))
+            .filter(|a| a.is_file())
+        {
+            std::env::set_var("XAUTHORITY", a);
+        }
+    }
+}
+
+#[cfg(test)]
+mod display_tests {
+    use super::display_to_guess;
+
+    #[test]
+    fn an_x11_session_without_display_takes_its_only_x_server() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        assert_eq!(
+            display_to_guess("x11", "", "", &s(&["X0"])).as_deref(),
+            Some(":0")
+        );
+        assert_eq!(
+            display_to_guess("x11", "", "", &s(&["X1", "lock"])).as_deref(),
+            Some(":1")
+        );
+        // Set already, not X11, Wayland's, two servers, none: left alone.
+        assert_eq!(display_to_guess("x11", "", ":2", &s(&["X0"])), None);
+        assert_eq!(display_to_guess("wayland", "", "", &s(&["X0"])), None);
+        assert_eq!(display_to_guess("", "", "", &s(&["X0"])), None);
+        assert_eq!(display_to_guess("x11", "wayland-0", "", &s(&["X0"])), None);
+        assert_eq!(display_to_guess("x11", "", "", &s(&["X0", "X1"])), None);
+        assert_eq!(display_to_guess("x11", "", "", &s(&["Xfoo"])), None);
+        assert_eq!(display_to_guess("x11", "", "", &[]), None);
+    }
+}

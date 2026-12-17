@@ -10352,6 +10352,8 @@ fn main() -> Result<(), Box<dyn Error>> {
             std::process::exit(2);
         }
     }
+    // Before any thread: DISPLAY is set for the whole process.
+    x11::guess_display();
     // A panic on any thread, and the failures below, reach the developers by themselves (luch_proto::crash).
     luch_proto::crash::install("luchd", env!("CARGO_PKG_VERSION"));
     // With luchd's last log lines and its setup: a report says what led to it, and where.

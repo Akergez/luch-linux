@@ -140,7 +140,7 @@ fn gpu_words(cards: &[(String, String)]) -> String {
 }
 
 /// /sys/class/drm's cards: their PCI vendor id and kernel driver.
-fn cards() -> Vec<(String, String)> {
+pub(crate) fn cards() -> Vec<(String, String)> {
     let Ok(dir) = std::fs::read_dir("/sys/class/drm") else {
         return Vec::new();
     };
