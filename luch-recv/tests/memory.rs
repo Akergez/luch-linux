@@ -98,6 +98,8 @@ async fn an_ended_session_gives_its_memory_back() {
                 video_sink: "fakesink".into(),
                 audio_sink: "fakesink".into(),
                 window: Some((200, 100)),
+                display: None,
+                output: None,
                 audio_buffer_ms: 20,
                 audio_wait_ms: 30,
                 prefer_pcm: false,
