@@ -7,7 +7,7 @@
 //!      {"id":3,"op":"cmd","receiver":R,"cmd":{"do":"pause"}} → {"id":3,"ok":true}
 //!      {"id":4,"op":"state","receiver":R}                → {"id":4,"ok":{media_state or {}}}
 //!      {"id":5,"op":"stop","receiver":R}                 → {"id":5,"ok":true}
-//!      {"id":6,"op":"version"}                           → {"id":6,"ok":"0.7.8"}
+//!      {"id":6,"op":"version"}                           → {"id":6,"ok":"0.7.9"}
 //!      {"id":7,"op":"levels"}                            → {"id":7,"ok":[{"id":R,"levels":{...}}]}
 //!      {"id":8,"op":"nav","receiver":R,"nav":{...}|null}  → {"id":8,"ok":true} (SetNav: the TV's media_nav)
 //!      {"id":9,"op":"nav","receiver":R,"failed":"why"}    → {"id":9,"ok":true} (NavFailed: the TV's nav_failed)

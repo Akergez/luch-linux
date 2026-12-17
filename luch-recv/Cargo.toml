@@ -1,6 +1,6 @@
 [package]
 name = "luch-recv"
-version = "0.7.8"
+version = "0.7.9"
 edition = "2021"
 license = "GPL-3.0-or-later"
 description = "Luch receiver for Linux: shows a phone's (or any sender's) screen and plays its sound in a window of its own"
