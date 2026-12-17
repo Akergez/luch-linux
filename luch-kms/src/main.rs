@@ -2,7 +2,7 @@
 //!
 //! `luch-kms --serve SOCKET [--uid N]` runs it as a small root service instead (for a sandboxed luchd, e.g. in
 //! Flatpak, where file capabilities do not work): each connection to SOCKET sends one line of options
-//! (`--size WxH --fps N --kbps N --codec h264|hevc|av1 [--encode cpu]`), then gets the same stream and control a
+//! (`--size WxH --fps N --kbps N --codec h264|hevc|av1|raw-nv12 [--encode cpu]`), then gets the same stream and control a
 //! child would (packets out, `k` in, end of connection quits). The socket belongs to `--uid` and is mode 0600.
 use std::ffi::{c_char, c_int, c_ulong, CString, OsStr, OsString};
 use std::io::Read;
@@ -63,7 +63,7 @@ fn options(line: &str) -> Option<Vec<String>> {
                 .split_once('x')
                 .is_some_and(|(w, h)| w.parse::<u32>().is_ok() && h.parse::<u32>().is_ok()),
             "--fps" | "--kbps" | "--keepalive-ms" | "--max-fps" => v.parse::<u32>().is_ok(),
-            "--codec" => ["h264", "hevc", "av1"].contains(&v),
+            "--codec" => ["h264", "hevc", "av1", "raw-nv12"].contains(&v),
             // H.264 on the CPU at once: luchd's last rung, after the GPU's encoders refused.
             "--encode" => ["va", "cpu"].contains(&v),
             "--profile" => ["constrained_baseline", "main", "high"].contains(&v),
@@ -167,9 +167,11 @@ fn serve(path: &str, uid: Option<u32>) -> std::io::Result<()> {
 const USAGE: &str = "\
 luch-kms: the screen straight from KMS, encoded on the GPU or CPU, for luchd (it starts it; nothing to run by hand)
 
-usage: luch-kms [--size WxH] [--fps N] [--kbps N] [--codec h264|hevc|av1] [--encode va|cpu]
+usage: luch-kms [--size WxH] [--fps N] [--kbps N] [--codec h264|hevc|av1|raw-nv12] [--encode va|cpu]
                 [--profile NAME] [--keepalive-ms N] [--max-fps N] [--bench]
                                     packets on stdout, `k` on stdin for a key frame, EOF quits;
+                                    raw-nv12: uncompressed BT.709 limited-range Y then interleaved UV,
+                                    even dimensions, no row padding, one key packet per frame;
                                     --bench: no packets, timing on stderr;
                                     an encoder that refuses exits with status 3,
                                     its last words starting \"encoder refused: \"
@@ -363,11 +365,12 @@ mod tests {
     }
 
     #[test]
-    fn a_client_names_one_of_the_three_codecs() {
-        for codec in ["h264", "hevc", "av1"] {
+    fn a_client_names_a_supported_codec() {
+        for codec in ["h264", "hevc", "av1", "raw-nv12"] {
             let line = format!("--size 1920x1080 --fps 60 --kbps 20000 --codec {codec}");
             assert_eq!(options(&line).unwrap().last().unwrap(), codec);
         }
+        assert_eq!(run(&["--codec", "raw-nv12", "--size", "854x480", "--fps", "24"]), Run::Grab);
         assert!(options("--codec vp9").is_none());
         // A Miracast sink's session: a promised profile, and a frame every 16 ms on a still screen.
         assert!(options(

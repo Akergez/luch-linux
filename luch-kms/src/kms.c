@@ -27,6 +27,7 @@
 #include <fcntl.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/hwcontext.h>
+#include <libavutil/imgutils.h>
 #include <libavutil/hwcontext_drm.h>
 #include <libavutil/hwcontext_vaapi.h>
 #include <poll.h>
@@ -1044,6 +1045,34 @@ static int open_encoder(const char *render, const char **codec_name, int cpu, in
     return 0;
 }
 
+static int write_packet(const AVPacket *pkt, uint64_t cap) {
+    uint8_t h[13]; uint32_t len = pkt->size;
+    for (int i = 0; i < 4; i++) h[i] = len >> (24 - 8 * i);
+    h[4] = (pkt->flags & AV_PKT_FLAG_KEY) ? 1 : 0;
+    for (int i = 0; i < 8; i++) h[5 + i] = cap >> (56 - 8 * i);
+    return fwrite(h, 1, 13, stdout) == 13 && fwrite(pkt->data, 1, len, stdout) == len && !fflush(stdout);
+}
+
+// The planar readback has independent strides. Pack only visible pixels and reuse the payload.
+static void raw_packet(AVPacket *pkt, const AVFrame *f) {
+    const int w = f->width, h = f->height;
+    if (!pkt->data) {
+        int len = av_image_get_buffer_size(AV_PIX_FMT_NV12, w, h, 1);
+        ck(len, "NV12 size");
+        ck(av_new_packet(pkt, len), "NV12 buffer");
+        pkt->flags = AV_PKT_FLAG_KEY;
+    }
+    uint8_t *dst = pkt->data;
+    for (int y = 0; y < h; y++) {
+        memcpy(dst, f->data[0] + (size_t)y * f->linesize[0], w);
+        dst += w;
+    }
+    for (int y = 0; y < h / 2; y++) for (int x = 0; x < w / 2; x++) {
+        *dst++ = f->data[1][(size_t)y * f->linesize[1] + x];
+        *dst++ = f->data[2][(size_t)y * f->linesize[2] + x];
+    }
+}
+
 int luch_kms_main(int argc, char **argv) {
     const char *card_path = getenv("LUCH_KMS_CARD");
     const char *render_env = getenv("LUCH_KMS_RENDER");
@@ -1061,9 +1090,13 @@ int luch_kms_main(int argc, char **argv) {
         else if (!strcmp(argv[i], "--encode") && i + 1 < argc) cpu = !strcmp(argv[++i], "cpu");
         else if (!strcmp(argv[i], "--codec") && i + 1 < argc) {
             i++;
-            codec_name = !strcmp(argv[i], "hevc") ? "hevc_vaapi" : !strcmp(argv[i], "av1") ? "av1_vaapi" : "h264_vaapi";
+            codec_name = !strcmp(argv[i], "raw-nv12") ? "raw-nv12" :
+                         !strcmp(argv[i], "hevc") ? "hevc_vaapi" : !strcmp(argv[i], "av1") ? "av1_vaapi" : "h264_vaapi";
         }
     }
+    const int raw = !strcmp(codec_name, "raw-nv12");
+    if (raw && (W <= 0 || H <= 0 || (W | H) & 1 || FPS <= 0 || av_image_check_size(W, H, 0, NULL) < 0))
+        DIE("raw-nv12 requires positive even dimensions and a positive frame rate");
     prctl(PR_SET_PDEATHSIG, SIGTERM); // die with luchd
     const char *scale_env = getenv("LUCH_ASPECT");
     int scale_mode = !scale_env ? SCALE_FIT : !strcmp(scale_env, "fill") ? SCALE_FILL : !strcmp(scale_env, "stretch") ? SCALE_STRETCH : SCALE_FIT;
@@ -1152,12 +1185,17 @@ int luch_kms_main(int argc, char **argv) {
     AVCodecContext *c = NULL;
     int software = 0;
     char refused[384];
-    if (open_encoder(render, &codec_name, cpu, render_is_nvidia(render), W, H, FPS, KBPS, profile, &c, &pool, &software,
-                     refused, sizeof refused) < 0)
-        die_encoder("%s", refused);
-    fprintf(stderr, "luch-kms: plane %u -> %dx%d %s %d kbps, scale %s, turned %d deg (EGL convert, %s encode)\n", plane, W, H,
-            codec_name, KBPS, scale_mode == SCALE_FILL ? "fill" : scale_mode == SCALE_STRETCH ? "stretch" : "fit", turns * 90,
-            !software ? "VA" : strstr(codec_name, "_nvenc") ? "NVENC" : "CPU");
+    if (raw) {
+        software = 1; // Read back the converted planes without opening an encoder.
+        fprintf(stderr, "luch-kms: plane %u -> %dx%d raw NV12\n", plane, W, H);
+    } else {
+        if (open_encoder(render, &codec_name, cpu, render_is_nvidia(render), W, H, FPS, KBPS, profile, &c, &pool, &software,
+                         refused, sizeof refused) < 0)
+            die_encoder("%s", refused);
+        fprintf(stderr, "luch-kms: plane %u -> %dx%d %s %d kbps, scale %s, turned %d deg (EGL convert, %s encode)\n", plane, W, H,
+                codec_name, KBPS, scale_mode == SCALE_FILL ? "fill" : scale_mode == SCALE_STRETCH ? "stretch" : "fit", turns * 90,
+                !software ? "VA" : strstr(codec_name, "_nvenc") ? "NVENC" : "CPU");
+    }
 
     // The screen: the CRTC of the plane found above, and every plane that can show on it.
     Plane planes[MAX_PLANES];
@@ -1169,6 +1207,7 @@ int luch_kms_main(int argc, char **argv) {
     int compose = !rotated && n_planes > 0 && screen_w > 0;
 
     AVPacket *pkt = av_packet_alloc();
+    if (!pkt) DIE("cannot allocate output packet");
     Layer layers[MAX_LAYERS], last_layers[MAX_LAYERS];
     memset(layers, 0, sizeof layers); memset(last_layers, 0, sizeof last_layers);
     uint32_t fbs[MAX_PLANES] = {0}, read_fbs[MAX_PLANES] = {0};
@@ -1318,28 +1357,27 @@ int luch_kms_main(int argc, char **argv) {
         if (software) read_software_frame(t, f, W, H);
         int64_t t2 = mono_us();
 
-        f->pts = t0;
-        if (force_idr) { f->pict_type = AV_PICTURE_TYPE_I; f->flags |= AV_FRAME_FLAG_KEY; force_idr = 0; }
-        ck_encoder(avcodec_send_frame(c, f), "send_frame");
-        av_frame_free(&f);
-        int got = 0, r;
-        while ((r = avcodec_receive_packet(c, pkt)) == 0) {
-            got = 1;
-            if ((pkt->flags & AV_PKT_FLAG_KEY) && !strcmp(codec_name, "hevc_vaapi") && av_packet_make_writable(pkt) >= 0)
-                hevc_fix_pps(pkt->data, pkt->size);
-            if (!bench) {
-                uint8_t h[13]; uint32_t len = pkt->size; uint64_t cap = (uint64_t)t0;
-                for (int i = 0; i < 4; i++) h[i] = len >> (24 - 8 * i);
-                h[4] = (pkt->flags & AV_PKT_FLAG_KEY) ? 1 : 0;
-                for (int i = 0; i < 8; i++) h[5 + i] = cap >> (56 - 8 * i);
-                if (fwrite(h, 1, 13, stdout) != 13 || fwrite(pkt->data, 1, len, stdout) != len) return 0;
-                fflush(stdout);
+        if (raw) {
+            raw_packet(pkt, f);
+            av_frame_free(&f);
+            if (!bench && !write_packet(pkt, t0)) return 0;
+        } else {
+            f->pts = t0;
+            if (force_idr) { f->pict_type = AV_PICTURE_TYPE_I; f->flags |= AV_FRAME_FLAG_KEY; force_idr = 0; }
+            ck_encoder(avcodec_send_frame(c, f), "send_frame");
+            av_frame_free(&f);
+            int got = 0, r;
+            while ((r = avcodec_receive_packet(c, pkt)) == 0) {
+                got = 1;
+                if ((pkt->flags & AV_PKT_FLAG_KEY) && !strcmp(codec_name, "hevc_vaapi") && av_packet_make_writable(pkt) >= 0)
+                    hevc_fix_pps(pkt->data, pkt->size);
+                if (!bench && !write_packet(pkt, t0)) return 0;
+                av_packet_unref(pkt);
             }
-            av_packet_unref(pkt);
+            if (r != AVERROR(EAGAIN)) ck_encoder(r, "receive_packet");
+            const char *broke = luch_kms_broke(&dry, got, ++given, fail_after);
+            if (broke) die_encoder("%s", broke);
         }
-        if (r != AVERROR(EAGAIN)) ck_encoder(r, "receive_packet");
-        const char *broke = luch_kms_broke(&dry, got, ++given, fail_after);
-        if (broke) die_encoder("%s", broke);
         int64_t t3 = mono_us();
         luch_kms_paced(&pace, t0, t3);
         frames++; s_grab += (t1 - t0) / 1e3; s_conv += (t2 - t1) / 1e3; s_enc += (t3 - t2) / 1e3;
