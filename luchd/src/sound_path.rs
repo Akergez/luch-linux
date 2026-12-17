@@ -209,6 +209,8 @@ pub async fn run(codec: &'static str, secs: u64, drift_ppm: f64, way: Way) -> Ru
                 audio_sink: "appsink caps=audio/x-raw,format=S16LE,layout=interleaved,rate=48000,channels=2 \
                              max-buffers=4 drop=false"
                     .into(),
+                display: None,
+                output: None,
                 window: None,
                 audio_buffer_ms: 20,
                 audio_wait_ms: 30,
