@@ -59,7 +59,8 @@ struct State {
     wm_base: Option<xdg_wm_base::XdgWmBase>,
     seat: Option<wl_seat::WlSeat>,
     outputs: Vec<(wl_output::WlOutput, Option<String>)>,
-    inhibit_mgr: Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
+    inhibit_mgr:
+        Option<zwp_keyboard_shortcuts_inhibit_manager_v1::ZwpKeyboardShortcutsInhibitManagerV1>,
     inhibitor: Option<zwp_keyboard_shortcuts_inhibitor_v1::ZwpKeyboardShortcutsInhibitorV1>,
     pointer_constraints: Option<zwp_pointer_constraints_v1::ZwpPointerConstraintsV1>,
     rel_pointer_mgr: Option<zwp_relative_pointer_manager_v1::ZwpRelativePointerManagerV1>,
@@ -215,7 +216,8 @@ impl WaylandHost {
             .name("luch-recv-wayland".into())
             .spawn(move || {
                 let fd = conn.as_fd().as_raw_fd();
-                while !stop_bg.load(Ordering::Relaxed) && !state.shared.closed.load(Ordering::Relaxed)
+                while !stop_bg.load(Ordering::Relaxed)
+                    && !state.shared.closed.load(Ordering::Relaxed)
                 {
                     let _ = queue.dispatch_pending(&mut state);
                     let _ = conn.flush();
@@ -287,7 +289,8 @@ impl WaylandHost {
                             .src()
                             .and_then(|s| s.downcast_ref::<gst::Element>().cloned())
                         {
-                            let mut ctx = gst::Context::new("GstWaylandDisplayHandleContextType", true);
+                            let mut ctx =
+                                gst::Context::new("GstWaylandDisplayHandleContextType", true);
                             {
                                 let s = ctx.get_mut().unwrap().structure_mut();
                                 // GStreamer waylandsink expects a gpointer ("handle") carrying `wl_display*`.
@@ -366,12 +369,7 @@ impl State {
         if bytes == 0 || bytes > 64 * 1024 * 1024 {
             return;
         }
-        let raw_fd = unsafe {
-            libc::memfd_create(
-                c"luch-recv-bg".as_ptr(),
-                libc::MFD_CLOEXEC,
-            )
-        };
+        let raw_fd = unsafe { libc::memfd_create(c"luch-recv-bg".as_ptr(), libc::MFD_CLOEXEC) };
         if raw_fd < 0 {
             return;
         }

@@ -5761,7 +5761,10 @@ pub async fn run(
             .unwrap_or(FPS)
             .clamp(30, max_fps);
         let vname = persistent_virtual_name(&t.id, &t.name);
-        eprintln!("[niri-virtual] receiver {} ({}) -> output {}", t.name, t.id, vname);
+        eprintln!(
+            "[niri-virtual] receiver {} ({}) -> output {}",
+            t.name, t.id, vname
+        );
         Some(niri_virtual(&vname, (size.width, size.height), recv_fps).await?)
     } else {
         None

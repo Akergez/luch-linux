@@ -154,7 +154,11 @@ impl Receiver {
 }
 
 /// The welcome's account of a computer with these decoders that plays `sound` (hw.audio, best first).
-fn caps_of(dec: &[media::Decoder], sound: &[&str], display: Option<(u32, u32, Option<u32>)>) -> Welcome {
+fn caps_of(
+    dec: &[media::Decoder],
+    sound: &[&str],
+    display: Option<(u32, u32, Option<u32>)>,
+) -> Welcome {
     let (video, bench) = media::announce(dec);
     let (current, refresh) = match display {
         Some((w, h, Some(hz))) => (Some(format!("{w}x{h}@{hz}")), Some(hz)),
