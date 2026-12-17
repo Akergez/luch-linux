@@ -370,7 +370,10 @@ mod tests {
             let line = format!("--size 1920x1080 --fps 60 --kbps 20000 --codec {codec}");
             assert_eq!(options(&line).unwrap().last().unwrap(), codec);
         }
-        assert_eq!(run(&["--codec", "raw-nv12", "--size", "854x480", "--fps", "24"]), Run::Grab);
+        assert_eq!(
+            run(&["--codec", "raw-nv12", "--size", "854x480", "--fps", "24"]),
+            Run::Grab
+        );
         assert!(options("--codec vp9").is_none());
         // A Miracast sink's session: a promised profile, and a frame every 16 ms on a still screen.
         assert!(options(
