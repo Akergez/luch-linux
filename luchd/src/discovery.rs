@@ -338,7 +338,16 @@ impl Worker {
                         eprintln!("[luchd] no Avahi ({e}): receivers are found without mDNS until avahi-daemon runs");
                         told = true;
                     }
-                    tokio::time::sleep(Duration::from_secs(10)).await;
+                    let until = tokio::time::Instant::now() + Duration::from_secs(10);
+                    loop {
+                        tokio::select! {
+                            _ = tokio::time::sleep_until(until) => break,
+                            Some((id, reply)) = self.requests.recv() => {
+                                let r = st.lock().await.found.get(&id).cloned();
+                                let _ = reply.send(r.ok_or_else(|| format!("unknown receiver: {id}")));
+                            }
+                        }
+                    }
                 }
             }
         };

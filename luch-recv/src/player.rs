@@ -36,6 +36,10 @@ pub struct Config {
     pub prefer_pcm: bool,
     /// Writes the sound played to this WAV file (dac.rs): what the speakers got, to be checked for crackle.
     pub tap: Option<std::path::PathBuf>,
+    /// Target monitor mode `(width, height, refresh_hz)` announced in `hw.display` (for virtual monitors).
+    pub display: Option<(u32, u32, Option<u32>)>,
+    /// Optional Wayland output name (e.g. `DP-1`, `DP-2`) to open fullscreen on.
+    pub output: Option<String>,
 }
 
 impl Default for Config {
@@ -48,6 +52,8 @@ impl Default for Config {
             audio_wait_ms: 30,
             prefer_pcm: false,
             tap: None,
+            display: None,
+            output: None,
         }
     }
 }
@@ -111,19 +117,20 @@ pub struct Video {
     src: gst_app::AppSrc,
     pub shown: Arc<Shown>,
     codec: &'static str,
+    wayland: Option<Arc<crate::wayland_host::WaylandHost>>,
 }
 
 impl Video {
     pub fn new(codec: &str, cfg: &Config) -> Result<Video, String> {
         init()?;
-        let (_, caps, parse) = CODECS
+        let (_, raw_caps, parse) = CODECS
             .iter()
             .find(|c| c.0 == codec)
             .ok_or_else(|| format!("no decoder for {codec}"))?;
-        let dec = best_decoder(caps).ok_or_else(|| no_decoder(codec, &os_release()))?;
+        let dec = best_decoder(raw_caps).ok_or_else(|| no_decoder(codec, &os_release()))?;
         let caps = match codec {
             AV1 => "video/x-av1,stream-format=obu-stream,alignment=tu".to_string(),
-            _ => format!("{caps},stream-format=byte-stream,alignment=au"),
+            _ => format!("{raw_caps},stream-format=byte-stream,alignment=au"),
         };
         // The box's size is a frame in memory from the start: videoscale only passes a GPU decoder's frames
         // (VAMemory, D3D, CUDA) through and cannot scale them, so with the filter open at first a VA-API decoder
@@ -134,62 +141,133 @@ impl Video {
         } else {
             ""
         };
-        // The decoder is named, not left to decodebin: a hardware one wins over a software one of a higher rank
-        // (dav1d's is above the VA-API AV1 decoder's).
-        let desc = format!(
-            "appsrc name=src is-live=true format=time do-timestamp=true block=false max-bytes=0 max-buffers=8 \
-             leaky-type=downstream ! {parse} ! {name} name=dec ! videoconvert ! {fit_to}{sink} name=sink sync=false",
-            name = dec.name,
-            sink = cfg.video_sink
-        );
-        let (pipeline, src) = launch(&desc)?;
-        src.set_caps(Some(
-            &gst::Caps::from_str(&caps).map_err(|e| e.to_string())?,
-        ));
-        let shown = Arc::new(Shown::default());
-        *shown.decoder.lock().unwrap() = dec.name;
-        // Whatever sink autovideosink picks keeps the picture's proportions when the window is resized.
-        if let Some(sink) = pipeline.by_name("sink") {
-            if let Ok(bin) = sink.clone().downcast::<gst::Bin>() {
-                bin.connect_deep_element_added(|_, _, el| {
-                    if el.find_property("force-aspect-ratio").is_some() {
-                        el.set_property("force-aspect-ratio", true);
-                    }
-                });
+        let want_wayland = cfg.video_sink == "autovideosink"
+            && std::env::var_os("WAYLAND_DISPLAY").is_some()
+            && std::env::var("LUCH_RECV_NATIVE_WAYLAND").as_deref() != Ok("0")
+            && gst::ElementFactory::find("waylandsink").is_some();
+        let wayland = if want_wayland {
+            let init_sz = cfg
+                .display
+                .map(|(w, h, _)| (w as i32, h as i32))
+                .or_else(|| cfg.window.map(|(w, h)| (w as i32, h as i32)))
+                .unwrap_or((1280, 720));
+            let app_id = std::env::args()
+                .next()
+                .and_then(|s| {
+                    std::path::Path::new(&s)
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                })
+                .unwrap_or_else(|| "luch-recv".into());
+            match crate::wayland_host::WaylandHost::open(
+                &app_id,
+                &app_id,
+                init_sz,
+                cfg.output.as_deref(),
+            ) {
+                Ok(h) => Some(Arc::new(h)),
+                Err(e) => {
+                    eprintln!("[luch-recv] native Wayland host unavailable ({e}); falling back to autovideosink");
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let effective_sink = if wayland.is_some() {
+            "waylandsink"
+        } else {
+            cfg.video_sink.as_str()
+        };
+        // Try the preferred (hardware) decoder first; if it fails to enter Playing (e.g. NVDEC
+        // session limit on a 2nd monitor), automatically fall back to the best software decoder.
+        let mut candidates = vec![dec.name.clone()];
+        if dec.hardware {
+            if let Some(sw) = best_software_decoder(raw_caps) {
+                if sw.name != dec.name {
+                    candidates.push(sw.name);
+                }
             }
         }
-        if let (Some(max), Some(scale), Some(filter)) = (
-            cfg.window,
-            pipeline.by_name("scale"),
-            pipeline.by_name("fit"),
-        ) {
-            // The window opens at the stream's proportions within the box: the size follows the stream's caps.
-            if let Some(pad) = scale.static_pad("sink") {
-                pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
-                    if let Some(gst::EventView::Caps(c)) = info.event().map(|e| e.view()) {
-                        if let Ok(v) = gst_video_size(c.caps()) {
-                            let (w, h) = fit(v.0, v.1, max);
-                            let caps = gst::Caps::builder("video/x-raw")
-                                .field("width", w as i32)
-                                .field("height", h as i32)
-                                .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
-                                .build();
-                            filter.set_property("caps", caps);
+        let mut last_err = String::new();
+        let mut started: Option<(gst::Pipeline, gst_app::AppSrc, Arc<Shown>)> = None;
+        for dec_name in candidates {
+            let desc = format!(
+                "appsrc name=src is-live=true format=time do-timestamp=true block=false max-bytes=0 max-buffers=8 \
+                 leaky-type=downstream ! {parse} ! {dec_name} name=dec ! videoconvert ! {fit_to}{effective_sink} name=sink sync=false"
+            );
+            let (pipeline, src) = match launch(&desc) {
+                Ok(p) => p,
+                Err(e) => {
+                    last_err = e;
+                    continue;
+                }
+            };
+            if let Some(host) = &wayland {
+                host.attach_to_pipeline(&pipeline);
+            }
+            if let Err(e) = gst::Caps::from_str(&caps) {
+                last_err = e.to_string();
+                continue;
+            }
+            src.set_caps(Some(&gst::Caps::from_str(&caps).unwrap()));
+            let shown = Arc::new(Shown::default());
+            *shown.decoder.lock().unwrap() = dec_name.clone();
+            // Whatever sink autovideosink picks keeps the picture's proportions when the window is resized.
+            if let Some(sink) = pipeline.by_name("sink") {
+                if let Ok(bin) = sink.clone().downcast::<gst::Bin>() {
+                    bin.connect_deep_element_added(|_, _, el| {
+                        if el.find_property("force-aspect-ratio").is_some() {
+                            el.set_property("force-aspect-ratio", true);
                         }
-                    }
-                    gst::PadProbeReturn::Ok
-                });
+                    });
+                }
+            }
+            if let (Some(max), Some(scale), Some(filter)) = (
+                cfg.window,
+                pipeline.by_name("scale"),
+                pipeline.by_name("fit"),
+            ) {
+                if let Some(pad) = scale.static_pad("sink") {
+                    pad.add_probe(gst::PadProbeType::EVENT_DOWNSTREAM, move |_, info| {
+                        if let Some(gst::EventView::Caps(c)) = info.event().map(|e| e.view()) {
+                            if let Ok(v) = gst_video_size(c.caps()) {
+                                let (w, h) = fit(v.0, v.1, max);
+                                let caps = gst::Caps::builder("video/x-raw")
+                                    .field("width", w as i32)
+                                    .field("height", h as i32)
+                                    .field("pixel-aspect-ratio", gst::Fraction::new(1, 1))
+                                    .build();
+                                filter.set_property("caps", caps);
+                            }
+                        }
+                        gst::PadProbeReturn::Ok
+                    });
+                }
+            }
+            count_at_sink(&pipeline, &shown);
+            match pipeline.set_state(gst::State::Playing) {
+                Ok(_) => {
+                    started = Some((pipeline, src, shown));
+                    break;
+                }
+                Err(e) => {
+                    let detail = bus_error(&pipeline)
+                        .map(|(m, _)| m)
+                        .unwrap_or_else(|| e.to_string());
+                    eprintln!("[luch-recv] decoder {dec_name} failed to start: {detail}");
+                    let _ = pipeline.set_state(gst::State::Null);
+                    last_err = format!("cannot play ({dec_name}): {detail}");
+                }
             }
         }
-        count_at_sink(&pipeline, &shown);
-        pipeline
-            .set_state(gst::State::Playing)
-            .map_err(|e| format!("cannot play: {e}"))?;
+        let (pipeline, src, shown) = started.ok_or(last_err)?;
         Ok(Video {
             pipeline,
             src,
             shown,
             codec: CODECS.iter().find(|c| c.0 == codec).map_or("", |c| c.0),
+            wayland,
         })
     }
 
@@ -205,12 +283,18 @@ impl Video {
     }
 
     pub fn error(&self) -> Option<(String, bool)> {
+        if self.wayland.as_ref().is_some_and(|w| w.is_closed()) {
+            return Some(("window closed".into(), true));
+        }
         bus_error(&self.pipeline)
     }
 
     /// What the window sees (keys, mouse, touch), as fractions of the picture: navigation events going up from
     /// the sink, read where they reach the decoder, which has the picture's own size.
     pub fn navigation(&self, tx: std::sync::mpsc::Sender<crate::input::Nav>) {
+        if let Some(host) = &self.wayland {
+            host.set_nav(tx.clone());
+        }
         let Some(pad) = self
             .pipeline
             .by_name("dec")
@@ -285,6 +369,10 @@ impl Media for Gst {
 
     fn sound(&self) -> Vec<&'static str> {
         sound_formats(plays_opus(), self.cfg.prefer_pcm)
+    }
+
+    fn display(&self) -> Option<(u32, u32, Option<u32>)> {
+        self.cfg.display
     }
 
     fn video(
@@ -567,6 +655,31 @@ pub fn decoders() -> Vec<Decoder> {
         .collect()
 }
 
+fn best_software_decoder(caps: &str) -> Option<Decoder> {
+    let caps = gst::Caps::new_empty_simple(caps);
+    let mut list = gst::ElementFactory::factories_with_type(
+        gst::ElementFactoryType::DECODER | gst::ElementFactoryType::MEDIA_VIDEO,
+        gst::Rank::MARGINAL,
+    )
+    .into_iter()
+    .filter(|f| {
+        f.can_sink_any_caps(&caps)
+            && !f
+                .metadata(gst::ELEMENT_METADATA_KLASS)
+                .is_some_and(|k| k.contains("Hardware"))
+    })
+    .collect::<Vec<_>>();
+    list.sort_by_key(|f| std::cmp::Reverse(f.rank()));
+    let f = list.first()?;
+    Some(Decoder {
+        mime: "",
+        name: f.name().to_string(),
+        hardware: false,
+        max: None,
+        ten_bit: false,
+    })
+}
+
 /// The decoder for raw `caps` ("video/x-av1"), `mime` left for the caller.
 fn best_decoder(caps: &str) -> Option<Decoder> {
     let caps = gst::Caps::new_empty_simple(caps);
@@ -704,6 +817,8 @@ mod tests {
             video_sink: "fakesink".into(),
             audio_sink: "fakesink".into(),
             window: Some((200, 100)),
+            display: None,
+            output: None,
             audio_buffer_ms: 20,
             audio_wait_ms: 30,
             prefer_pcm: false,

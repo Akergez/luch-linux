@@ -23,6 +23,8 @@ options:
   --name NAME        the name senders list (default: the host name)
   --window WxH       the box the window opens within, at the stream's proportions (default 1280x800);
                      `native` opens it at the stream's own size
+  --display WxH[@Hz] announce this monitor mode in hw.display (e.g. 2560x1440@240 for virtual displays)
+  --output NAME      open fullscreen on this Wayland output (e.g. DP-1, DP-2)
   --audio-buffer MS  the sound device's buffer (default 20)
   --audio-wait MS    the most the sound waits for a slow network (default 30; more rides out longer Wi-Fi stalls
                      whole, at that much more delay)
@@ -122,6 +124,29 @@ fn main() {
                         }
                     }
                 }
+            }
+            "--display" => {
+                let v = value("WxH or WxH@Hz");
+                let (wh, hz) = match v.split_once('@') {
+                    Some((s, r)) => match r.parse::<u32>() {
+                        Ok(hz) if (24..=480).contains(&hz) => (s, Some(hz)),
+                        _ => {
+                            eprintln!("--display: refresh rate must be 24..=480 Hz, not {r}");
+                            std::process::exit(2)
+                        }
+                    },
+                    None => (v.as_str(), None),
+                };
+                match luch_proto::session::parse_size(wh) {
+                    Some((w, h)) => media.display = Some((w, h, hz)),
+                    None => {
+                        eprintln!("--display: WxH[@Hz] (e.g. 2560x1440@240), not {v}");
+                        std::process::exit(2)
+                    }
+                }
+            }
+            "--output" => {
+                media.output = Some(value("Wayland output name (e.g. DP-1)"));
             }
             "--audio-wait" => {
                 media.audio_wait_ms = match value("milliseconds").parse::<u32>() {

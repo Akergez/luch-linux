@@ -12,6 +12,8 @@ pub mod no_picture;
 pub mod opus;
 #[cfg(feature = "gst")]
 pub mod player;
+#[cfg(feature = "gst")]
+pub mod wayland_host;
 pub mod playout;
 pub mod session;
 #[cfg(any(test, feature = "testing"))]

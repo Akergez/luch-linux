@@ -107,6 +107,10 @@ pub trait Media: Send + Sync {
     fn about(&self) -> About {
         About::default()
     }
+    /// Optional target display mode `(width, height, refresh_hz)` reported in `hw.display`.
+    fn display(&self) -> Option<(u32, u32, Option<u32>)> {
+        None
+    }
     /// The picture of a `start` (`msg`) from `sender` (its name), in `codec`.
     fn video(
         &self,

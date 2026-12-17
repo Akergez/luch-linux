@@ -89,7 +89,7 @@ impl Receiver {
             gate: Mutex::new(gate),
             prompt,
             allow_plain,
-            caps: caps_of(&media.decoders(), &media.sound()),
+            caps: caps_of(&media.decoders(), &media.sound(), media.display()),
             media,
             current: Mutex::new(None),
             conns: AtomicU64::new(0),
@@ -154,8 +154,13 @@ impl Receiver {
 }
 
 /// The welcome's account of a computer with these decoders that plays `sound` (hw.audio, best first).
-fn caps_of(dec: &[media::Decoder], sound: &[&str]) -> Welcome {
+fn caps_of(dec: &[media::Decoder], sound: &[&str], display: Option<(u32, u32, Option<u32>)>) -> Welcome {
     let (video, bench) = media::announce(dec);
+    let (current, refresh) = match display {
+        Some((w, h, Some(hz))) => (Some(format!("{w}x{h}@{hz}")), Some(hz)),
+        Some((w, h, None)) => (Some(format!("{w}x{h}")), None),
+        None => (None, None),
+    };
     Welcome {
         // Every codec it decodes, on the processor too: a sender that has nothing better still gets a picture.
         decoders: Some(dec.iter().map(|d| d.mime.to_string()).collect()),
@@ -167,6 +172,8 @@ fn caps_of(dec: &[media::Decoder], sound: &[&str]) -> Welcome {
             audio_red: Some(true),
             display: Some(Display {
                 kind: Some("desktop".into()),
+                current,
+                refresh,
                 ..Default::default()
             }),
             ..Default::default()
@@ -980,7 +987,7 @@ mod tests {
                     id: "9e8d7c6b-5a49-4382-9170-6f5e4d3c2b1a".into(),
                     name: "Linux Laptop".into(),
                     input_sealed: secure.then_some(true),
-                    ..caps_of(&dec, &sound)
+                    ..caps_of(&dec, &sound, None)
                 };
                 luch_proto::schema::assert_valid("welcome", &w.to_value());
             }

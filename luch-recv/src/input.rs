@@ -46,11 +46,18 @@ const QUIET: Duration = Duration::from_millis(1500);
 #[derive(Clone, Debug, PartialEq)]
 pub enum Nav {
     Move(f64, f64),
+    /// Relative pointer motion in logical pixels (from Wayland zwp_relative_pointer_v1).
+    RelMove(f64, f64),
     /// `bit`: the pointer record's (0 left, 1 right, 2 middle, 3 back, 4 forward).
     Button {
         bit: u8,
         down: bool,
         at: (f64, f64),
+    },
+    /// Mouse button without absolute position (when pointer is locked in relative mode).
+    RelButton {
+        bit: u8,
+        down: bool,
     },
     /// Notches, positive up / right (GStreamer's sign).
     Scroll {
@@ -62,12 +69,20 @@ pub enum Nav {
         name: String,
         down: bool,
     },
+    /// A raw Linux evdev keycode (from Wayland wl_keyboard, layout-independent).
+    EvdevKey {
+        code: u16,
+        down: bool,
+    },
     /// `at` None: lifted.
     Touch {
         id: u32,
         at: Option<(f64, f64)>,
         pressure: f64,
     },
+    /// Explicit pause/resume from the native Wayland host so pointer-lock, shortcuts-inhibit,
+    /// and input forwarding can never desynchronize.
+    SetPaused(bool),
 }
 
 /// A navigation event as `Nav`, its coordinates divided by the picture's `size`; None for others (commands).
@@ -330,6 +345,8 @@ struct State {
     pointer: Option<Pointer>,
     /// Fractional wheel notches not yet sent.
     wheel_rest: (f64, f64),
+    /// Fractional relative pointer motion (in 1/16 logical pixels) not yet sent.
+    rel_rest: (f64, f64),
     keys_used: bool,
     next_event: u16,
     events: VecDeque<(u16, u16, bool, Instant)>,
@@ -353,9 +370,32 @@ impl State {
                 p.abs = Some((frac(*x), frac(*y)));
                 "mouse"
             }
+            Nav::RelMove(dx, dy) => {
+                let p = self.pointer.get_or_insert_with(Pointer::default);
+                p.abs = None;
+                self.rel_rest.0 += dx * 16.0;
+                self.rel_rest.1 += dy * 16.0;
+                let (ix, iy) = (self.rel_rest.0.trunc(), self.rel_rest.1.trunc());
+                self.rel_rest = (self.rel_rest.0 - ix, self.rel_rest.1 - iy);
+                p.rel = (
+                    p.rel.0.wrapping_add(ix as i32),
+                    p.rel.1.wrapping_add(iy as i32),
+                );
+                "mouse"
+            }
             Nav::Button { bit, down, at } => {
                 let p = self.pointer.get_or_insert_with(Pointer::default);
                 p.abs = Some((frac(at.0), frac(at.1)));
+                if *down {
+                    p.buttons |= 1 << bit;
+                } else {
+                    p.buttons &= !(1 << bit);
+                }
+                "mouse"
+            }
+            Nav::RelButton { bit, down } => {
+                let p = self.pointer.get_or_insert_with(Pointer::default);
+                p.abs = None;
                 if *down {
                     p.buttons |= 1 << bit;
                 } else {
@@ -394,6 +434,21 @@ impl State {
                 self.next_event = self.next_event.wrapping_add(1);
                 "keyboard"
             }
+            Nav::EvdevKey { code, down } => {
+                self.keys_used = true;
+                let code = *code;
+                if *down == self.held.contains(&code) {
+                    return "keyboard";
+                }
+                if *down {
+                    self.held.insert(code);
+                } else {
+                    self.held.remove(&code);
+                }
+                self.events.push_back((self.next_event, code, *down, now));
+                self.next_event = self.next_event.wrapping_add(1);
+                "keyboard"
+            }
             Nav::Touch { id, at, pressure } => {
                 let t = self.touches.get_or_insert_with(BTreeMap::new);
                 match at {
@@ -412,6 +467,7 @@ impl State {
                 }
                 "touch"
             }
+            Nav::SetPaused(_) => "keyboard",
         }
     }
 
@@ -494,34 +550,68 @@ pub fn run(
     let (mut last_send, mut last_nav) = (Instant::now(), Instant::now());
     let mut after_release = 0u8;
     let (mut told, mut told_no) = (false, false);
+    let (mut mod_ctrl, mut mod_alt) = (false, false);
     while !stop.load(Ordering::Relaxed) {
         let now = Instant::now();
         let mut changed = false;
         match navs.recv_timeout(RESEND) {
-            Ok(n) => {
+            Ok(Nav::SetPaused(p)) => {
                 last_nav = now;
-                // Ctrl+Alt+Esc: let go, or take control back. Not passed on.
-                if let Nav::Key { name, down: true } = &n {
-                    let ctrl = st.held.contains(&KEY_LEFTCTRL) || st.held.contains(&KEY_RIGHTCTRL);
-                    let alt = st.held.contains(&KEY_LEFTALT) || st.held.contains(&KEY_RIGHTALT);
-                    if ctrl && alt && evdev_key(name) == Some(KEY_ESC) {
-                        st.paused = !st.paused;
-                        st.release(now);
-                        changed = true;
-                        if shared.granted() {
-                            prompt.tell(
-                                "input",
-                                &if st.paused {
-                                    format!("You let go of {sender}")
-                                } else {
-                                    format!("You control {sender} again")
-                                },
-                                "Ctrl+Alt+Esc in the window switches",
-                            );
-                        }
+                if st.paused != p {
+                    st.paused = p;
+                    st.release(now);
+                    mod_ctrl = false;
+                    mod_alt = false;
+                    changed = true;
+                    if shared.granted() {
+                        prompt.tell(
+                            "input",
+                            &if st.paused {
+                                format!("You let go of {sender}")
+                            } else {
+                                format!("You control {sender} again")
+                            },
+                            "Ctrl+Alt+Esc toggles capture · Ctrl+Alt+F toggles fullscreen",
+                        );
                     }
                 }
-                if !st.paused {
+            }
+            Ok(n) => {
+                last_nav = now;
+                // Track Ctrl/Alt even while paused so Ctrl+Alt+Esc can always unpause.
+                let key_ev = match &n {
+                    Nav::Key { name, down } => evdev_key(name).map(|c| (c, *down)),
+                    Nav::EvdevKey { code, down } => Some((*code, *down)),
+                    _ => None,
+                };
+                if let Some((c, d)) = key_ev {
+                    if c == KEY_LEFTCTRL || c == KEY_RIGHTCTRL {
+                        mod_ctrl = d;
+                    } else if c == KEY_LEFTALT || c == KEY_RIGHTALT {
+                        mod_alt = d;
+                    }
+                }
+                // Ctrl+Alt+Esc: let go, or take control back. Not passed on.
+                let is_esc_down = matches!(key_ev, Some((KEY_ESC, true)));
+                let mut toggled = false;
+                if is_esc_down && mod_ctrl && mod_alt {
+                    st.paused = !st.paused;
+                    st.release(now);
+                    changed = true;
+                    toggled = true;
+                    if shared.granted() {
+                        prompt.tell(
+                            "input",
+                            &if st.paused {
+                                format!("You let go of {sender}")
+                            } else {
+                                format!("You control {sender} again")
+                            },
+                            "Ctrl+Alt+Esc in the window switches",
+                        );
+                    }
+                }
+                if !st.paused && !toggled {
                     let kind = st.take(&n, now);
                     changed = true;
                     if wanted
