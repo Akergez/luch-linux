@@ -1656,7 +1656,90 @@ fn niri_virtual_answers(tool: &std::path::Path) -> bool {
         && run(&["msg", "version"]).is_some()
 }
 
-async fn niri_virtual(name: &str, (w, h): (u32, u32)) -> Result<NiriVirtual, String> {
+fn sanitize_virtual_slug(raw: &str) -> String {
+    let mut out = String::new();
+    let mut last_dash = false;
+    for c in raw.chars() {
+        if c.is_ascii_alphanumeric() || c == '_' {
+            out.push(c);
+            last_dash = false;
+        } else if c == '-' || !last_dash {
+            if !out.is_empty() && !last_dash {
+                out.push('-');
+                last_dash = true;
+            }
+        }
+    }
+    out.trim_matches('-').to_string()
+}
+
+/// Persistent, IP-independent `niri` virtual output name for a receiver, stored in
+/// `~/.config/luch/virtual-outputs.json` (`receiver_id -> output_name`) so `niri`'s
+/// `config.kdl` layout rules keep matching across reconnects and DHCP IP changes.
+fn persistent_virtual_name(id: &str, name: &str) -> String {
+    use std::collections::BTreeMap;
+    use std::sync::Mutex;
+
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+    let path = crate::config_dir()
+        .ok()
+        .map(|d| d.join("virtual-outputs.json"));
+    let mut map: BTreeMap<String, String> = path
+        .as_ref()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    if !id.is_empty() {
+        if let Some(existing) = map.get(id).filter(|v| !v.trim().is_empty()) {
+            return existing.clone();
+        }
+    }
+
+    let slug = sanitize_virtual_slug(name);
+    let base = if !slug.is_empty() {
+        if slug.starts_with("LUCH-") {
+            slug
+        } else {
+            format!("LUCH-{slug}")
+        }
+    } else {
+        let id_tag: String = id
+            .chars()
+            .filter(|c| c.is_ascii_alphanumeric())
+            .take(8)
+            .collect();
+        if id_tag.is_empty() {
+            "LUCH-display".to_string()
+        } else {
+            format!("LUCH-{id_tag}")
+        }
+    };
+
+    let mut candidate = base.clone();
+    let mut suffix = 2u32;
+    while map.iter().any(|(k, v)| k != id && v == &candidate) {
+        candidate = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+
+    if !id.is_empty() {
+        map.insert(id.to_string(), candidate.clone());
+        if let Some(p) = path {
+            if let Ok(json) = serde_json::to_string_pretty(&map) {
+                let tmp = p.with_extension("json.tmp");
+                if std::fs::write(&tmp, format!("{json}\n")).is_ok() {
+                    let _ = std::fs::rename(&tmp, &p);
+                }
+            }
+        }
+    }
+    candidate
+}
+
+async fn niri_virtual(name: &str, (w, h): (u32, u32), fps: u32) -> Result<NiriVirtual, String> {
     use std::collections::HashMap;
     use zbus::zvariant::{OwnedObjectPath, Value};
     let out = tokio::process::Command::new("niri-virtual")
@@ -1670,7 +1753,7 @@ async fn niri_virtual(name: &str, (w, h): (u32, u32)) -> Result<NiriVirtual, Str
             "--height",
             &h.to_string(),
             "--refresh-rate",
-            &FPS.to_string(),
+            &fps.to_string(),
         ])
         .output()
         .await
@@ -1695,7 +1778,13 @@ async fn niri_virtual(name: &str, (w, h): (u32, u32)) -> Result<NiriVirtual, Str
         .await
         .map_err(e)?;
     let mut ropts: HashMap<&str, Value> = HashMap::new();
-    ropts.insert("cursor-mode", Value::U32(1)); // embedded
+    // 1 = embedded server cursor (needed when client uses pointer-lock/relative mouse); LUCH_HIDE_CURSOR=1 hides it.
+    let cursor_mode = if std::env::var("LUCH_HIDE_CURSOR").as_deref() == Ok("1") {
+        0u32
+    } else {
+        1u32
+    };
+    ropts.insert("cursor-mode", Value::U32(cursor_mode));
     let stream_path: OwnedObjectPath = session
         .call("RecordMonitor", &(name, ropts))
         .await
@@ -5660,13 +5749,20 @@ pub async fn run(
         None
     };
     let nv = if t.niri_virtual {
-        Some(
-            niri_virtual(
-                &format!("LUCH-{}", t.address.to_string().replace(['.', ':'], "-")),
-                (size.width, size.height),
-            )
-            .await?,
-        )
+        use luch_proto::msg::Message as _;
+        let max_fps = std::env::var("LUCH_MAX_FPS")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|&v| (30..=480).contains(&v))
+            .unwrap_or(FPS);
+        let recv_fps = luch_proto::msg::Welcome::read(&t.welcome)
+            .display()
+            .refresh
+            .unwrap_or(FPS)
+            .clamp(30, max_fps);
+        let vname = persistent_virtual_name(&t.id, &t.name);
+        eprintln!("[niri-virtual] receiver {} ({}) -> output {}", t.name, t.id, vname);
+        Some(niri_virtual(&vname, (size.width, size.height), recv_fps).await?)
     } else {
         None
     };

@@ -37,6 +37,7 @@ pub struct Injector {
     /// KDE: the output that is shown, which the uinput touch screen is given.
     touch_output: Option<Screen>,
     kbd_mouse: Option<Device>,
+    abs_pointer: Option<Device>,
     touch: Option<Device>,
     pen: Option<Device>,
     pads: BTreeMap<u8, Device>,
@@ -74,6 +75,7 @@ impl Injector {
             geo,
             touch_output: None,
             kbd_mouse: None,
+            abs_pointer: None,
             touch: None,
             pen: None,
             pads: BTreeMap::new(),
@@ -390,8 +392,14 @@ impl Injector {
         } else if let Some(xt) = self.xtest.as_ref() {
             // XTest works out the bars itself, from what is shown now (a window may have been resized).
             xt.pointer(x, y);
+        } else if self.uinput {
+            let (fx, fy) = self.geo.layout_fraction(x, y);
+            Self::emit(
+                &mut self.abs_pointer,
+                uinput::abs_pointer,
+                &uinput::abs_pointer_events(fx, fy),
+            );
         }
-        // uinput has no absolute pointer here: a mouse on the receiver is captured and moves relatively.
         Ok(())
     }
 

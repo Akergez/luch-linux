@@ -126,6 +126,24 @@ pub fn keyboard_mouse() -> Spec {
     }
 }
 
+/// An absolute pointer (tablet-style, like QEMU usb-tablet) for compositors without RemoteDesktop portal (niri).
+pub fn abs_pointer() -> Spec {
+    Spec {
+        name: "Luch absolute pointer",
+        vendor: 0x1d6b,
+        product: 0x4c05,
+        keys: (0x110..=0x117).collect(),
+        rels: vec![],
+        abs: vec![abs(ABS_X, 0, ABS_MAX, 0), abs(ABS_Y, 0, ABS_MAX, 0)],
+        direct: false,
+    }
+}
+
+pub fn abs_pointer_events(fx: f64, fy: f64) -> [Ev; 2] {
+    let to_abs = |f: f64| (f.clamp(0.0, 1.0) * ABS_MAX as f64).round() as i32;
+    [(EV_ABS, ABS_X, to_abs(fx)), (EV_ABS, ABS_Y, to_abs(fy))]
+}
+
 pub fn touchscreen() -> Spec {
     Spec {
         name: "Luch touch screen",
